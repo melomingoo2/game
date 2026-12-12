@@ -167,7 +167,7 @@ function mat(c, opts) {
   return MATS[key] || (MATS[key] = new THREE.MeshToonMaterial(Object.assign({ color: c, gradientMap: GRAD }, opts || {})));
 }
 const OUT = '#4A3550'; // outline colour of every figure, 2D and 3D
-const OUTLINE = new THREE.MeshBasicMaterial({ color: OUT, side: THREE.BackSide });
+const OUTLINE = new THREE.MeshBasicMaterial({ color: 0x7A5C78, side: THREE.BackSide }); // softer than the 2D outline
 const GEO = {};
 const geo = (k, f) => GEO[k] || (GEO[k] = f());
 const sph = (r, w = 18, h = 14) => geo('s' + [r, w, h], () => new THREE.SphereGeometry(r, w, h));
@@ -214,17 +214,22 @@ const SHADOW = new THREE.MeshBasicMaterial({ color: 0x5A3A2A, transparent: true,
 function blob(parent, r) { const m = mesh(circ(r, 24), SHADOW, parent, 0, 0.012, 0); m.rotation.x = -PI / 2; m.raycast = () => {}; return m; }
 
 // ---- Models: the chef, the bear, the ingredients, the toppings ------------------------------
-const SKIN = '#FFE3CC';
+const SKIN = '#FFE6D6';
 const SHINE = new THREE.MeshBasicMaterial({ color: 0xFFFFFF });
-/** A big shiny cartoon eye: a dark oval, a coloured glossy lower half and two white highlights. */
-function cuteEye(parent, x, y, z, r, iris = '#7A4E9A') {
+/** A small soft dot eye with one tiny sparkle (the group's y scale blinks it). */
+function cuteEye(parent, x, y, z, r) {
   const e = grp(parent, x, y, z);
   e.rotation.set(-Math.atan2(y, z) * 0.8, Math.atan2(x, z), 0);
-  const b = mesh(sph(r, 18, 14), '#2A1D33', e); b.scale.set(1, 1.28, 0.5);
-  const ir = mesh(sph(r * 0.66, 14, 10), iris, e, 0, -r * 0.38, r * 0.2); ir.scale.set(1, 0.75, 0.45);
-  mesh(sph(r * 0.38, 12, 8), SHINE, e, r * 0.3, r * 0.44, r * 0.4);
-  mesh(sph(r * 0.17, 8, 6), SHINE, e, -r * 0.34, -r * 0.42, r * 0.4);
+  const b = mesh(sph(r, 16, 12), '#3A2A3A', e); b.scale.set(0.82, 1.22, 0.5);
+  mesh(sph(r * 0.34, 8, 6), SHINE, e, r * 0.22, r * 0.42, r * 0.36);
   return e;
+}
+/** A ribbon bow: two puffy loops and a knot, facing +z. */
+function bow(parent, x, y, z, col, s = 1, rz = 0) {
+  const g = grp(parent, x, y, z); g.scale.setScalar(s); g.rotation.z = rz;
+  for (const k of [-1, 1]) { const l = outline(mesh(sph(0.07, 12, 10), col, g, k * 0.075, 0, 0), 1.08); l.scale.set(1.15, 0.8, 0.5); l.rotation.z = k * 0.35; }
+  outline(mesh(sph(0.035, 10, 8), shade(col, 0.9), g, 0, 0, 0.012), 1.1);
+  return g;
 }
 /** A small puffy heart, facing +z. */
 function heartGeo(s, d) {
@@ -244,82 +249,81 @@ function onHead(head, R, ax, el, r, col, flat = 0.55, sx = 1.1, sy = 0.8) {
   m.quaternion.setFromUnitVectors(new V3(0, 0, 1), d); m.scale.set(sx, sy, flat);
   return m;
 }
-/** The little chef: a big round head, shiny eyes, bangs, a puffy hat, pink apron and shoes. Faces +z. */
+/** The little chef: soft pastel colours, dot eyes, two buns tied with pink bows, a small tilted hat. Faces +z. */
 function makeChef() {
   const g = new THREE.Group(), body = grp(g);
+  const HAIR = '#A8693F', PINK = '#FF9EBB';
   const leg = (x) => {
     const L = grp(body, x, 0.24, 0);
-    outline(mesh(cyl(0.07, 0.065, 0.18, 12), '#6E8CE0', L, 0, -0.09, 0), 1.12);
-    const f = outline(mesh(sph(0.09, 14, 10), '#FF8FAE', L, 0, -0.2, 0.03), 1.1); f.scale.set(1, 0.65, 1.35);
+    outline(mesh(cyl(0.065, 0.06, 0.18, 12), '#A9BDF2', L, 0, -0.09, 0), 1.1);
+    const f = outline(mesh(sph(0.085, 14, 10), '#FFADC4', L, 0, -0.2, 0.03), 1.08); f.scale.set(1, 0.65, 1.35);
     return L;
   };
-  const legL = leg(-0.11), legR = leg(0.11);
-  outline(mesh(sph(0.3, 22, 16), '#FFFFFF', body, 0, 0.44, 0), 1.05).scale.set(1, 1, 0.88);
-  mesh(sph(0.3, 22, 16), '#FFB8CC', body, 0, 0.4, 0.15).scale.set(0.78, 0.8, 0.45);
-  mesh(heartGeo(0.07, 0.025), '#FF5C86', body, 0, 0.38, 0.29);
-  for (const y of [0.56, 0.48]) mesh(sph(0.022, 8, 6), '#FFD23F', body, 0.15, y, 0.235);
-  mesh(tor(0.17, 0.035, PI * 2, 20), '#FF6B8A', body, 0, 0.72, 0).rotation.x = PI / 2;
-  outline(mesh(sph(0.05, 10, 8), '#FF6B8A', body, 0, 0.7, 0.17), 1.1);
-  const head = grp(body, 0, 1.06, 0), R = 0.42;
-  outline(mesh(sph(R, 30, 22), SKIN, head, 0, 0, 0), 1.04);
-  const hair = mesh(geo('hair2', () => new THREE.SphereGeometry(R + 0.022, 30, 16, 0, PI * 2, 0, PI * 0.56)), '#7A4A2A', head, 0, 0.01, -0.01); hair.rotation.x = -0.55;
-  for (const a of [-0.78, -0.4, 0, 0.4, 0.78]) onHead(head, R + 0.005, a, 0.66 - Math.abs(a) * 0.12, 0.13, '#7A4A2A', 0.5, 1.15, 0.85);
+  const legL = leg(-0.1), legR = leg(0.1);
+  outline(mesh(sph(0.29, 22, 16), '#FFFAF4', body, 0, 0.44, 0), 1.04).scale.set(1, 1, 0.88);
+  mesh(sph(0.3, 22, 16), '#FFCCDA', body, 0, 0.38, 0.16).scale.set(0.66, 0.66, 0.42);
+  mesh(heartGeo(0.06, 0.022), '#FF7FA3', body, 0, 0.37, 0.29);
+  bow(body, 0, 0.71, 0.2, PINK, 0.9);
+  const head = grp(body, 0, 1.04, 0), R = 0.4;
+  outline(mesh(sph(R, 30, 22), SKIN, head, 0, 0, 0), 1.035).scale.set(1.04, 0.96, 0.98);
+  const hair = mesh(geo('hair3', () => new THREE.SphereGeometry(R + 0.024, 30, 16, 0, PI * 2, 0, PI * 0.56)), HAIR, head, 0, 0.01, -0.01); hair.rotation.x = -0.6;
+  for (const a of [-0.72, -0.36, 0, 0.36, 0.72]) onHead(head, R + 0.006, a, 0.62 - Math.abs(a) * 0.1, 0.125, HAIR, 0.5, 1.2, 0.8);
   for (const s of [-1, 1]) {
-    mesh(sph(0.075, 10, 8), SKIN, head, s * 0.41, -0.04, 0).scale.set(0.55, 1, 0.9);
-    cuteEye(head, s * 0.15, -0.03, 0.375, 0.088, '#8A5A3A');
-    const br = mesh(rbox(0.085, 0.022, 0.02, 0.009), '#6B3E22', head, s * 0.15, 0.115, 0.385); br.rotation.z = -s * 0.18;
-    const ch = mesh(sph(0.075, 12, 8), '#FF9EB5', head, s * 0.26, -0.13, 0.3); ch.scale.set(1.15, 0.75, 0.3);
+    outline(mesh(sph(0.12, 16, 12), HAIR, head, s * 0.33, 0.3, -0.06), 1.05);
+    bow(head, s * 0.3, 0.31, 0.08, PINK, 0.68, -s * 0.35);
+    cuteEye(head, s * 0.15, -0.06, 0.38, 0.05);
+    const ch = mesh(sph(0.075, 12, 8), '#FFB3C6', head, s * 0.24, -0.15, 0.31); ch.scale.set(1.2, 0.7, 0.28);
   }
-  mesh(sph(0.026, 8, 6), '#F7B494', head, 0, -0.08, 0.415);
-  const mouth = mesh(tor(0.048, 0.015, PI, 14), '#D9506A', head, 0, -0.15, 0.39); mouth.rotation.z = PI;
-  // the puffy chef hat, with a heart badge
-  outline(mesh(cyl(0.3, 0.31, 0.15, 24), '#FFFFFF', head, 0, 0.42, -0.02), 1.05);
-  for (const [x, y, z, r] of [[0, 0.68, -0.02, 0.23], [-0.18, 0.6, 0.02, 0.17], [0.18, 0.6, 0.02, 0.17], [0, 0.62, -0.17, 0.17], [0, 0.6, 0.13, 0.15]]) outline(mesh(sph(r, 16, 12), '#FFFFFF', head, x, y, z), 1.05);
-  mesh(heartGeo(0.06, 0.02), '#FF8FB8', head, 0, 0.42, 0.3);
+  const mouth = mesh(tor(0.03, 0.011, PI, 12), '#E0607A', head, 0, -0.165, 0.385); mouth.rotation.z = PI;
+  // a small tilted chef hat with a pink band and heart
+  const hat = grp(head, 0.0, 0.37, -0.1); hat.rotation.set(-0.12, 0, -0.08);
+  outline(mesh(cyl(0.24, 0.25, 0.12, 24), '#FFD9E4', hat, 0, 0, 0), 1.05);
+  for (const [x, y, z, r] of [[0, 0.2, 0, 0.18], [-0.14, 0.14, 0.02, 0.13], [0.14, 0.14, 0.02, 0.13], [0, 0.15, -0.13, 0.13], [0, 0.14, 0.11, 0.12]]) outline(mesh(sph(r, 16, 12), '#FFFFFF', hat, x, y, z), 1.05);
+  mesh(heartGeo(0.045, 0.018), '#FF7FA3', hat, 0, 0, 0.245);
   const arm = (x) => {
     const A = grp(body, x, 0.6, 0);
-    outline(mesh(sph(0.07, 12, 10), '#FFFFFF', A, 0, -0.1, 0), 1.1).scale.set(1, 1.55, 1);
-    outline(mesh(sph(0.075, 12, 8), SKIN, A, 0, -0.23, 0), 1.1);
+    outline(mesh(sph(0.065, 12, 10), '#FFFAF4', A, 0, -0.1, 0), 1.08).scale.set(1, 1.55, 1);
+    outline(mesh(sph(0.07, 12, 8), SKIN, A, 0, -0.23, 0), 1.08);
     return A;
   };
-  const armL = arm(-0.3), armR = arm(0.3);
+  const armL = arm(-0.29), armR = arm(0.29);
   const hold = grp(body, 0, 0.6, 0.45);
-  blob(g, 0.4);
-  g.userData = { body, legL, legR, armL, armR, hold, head, eyes: head.children.filter(c => c.isGroup) };
+  blob(g, 0.38);
+  g.userData = { body, legL, legR, armL, armR, hold, head, eyes: head.children.filter(c => c.isGroup && c.children.length === 2) };
   return g;
 }
-/** The birthday bear: round and soft, shiny eyes, glossy nose, pink ears and paw pads, party hat. Faces +z. */
+/** The birthday bear: creamy honey colour, dot eyes, a little nose, pink ears, a bow tie and a small party hat. Faces +z. */
 function makeBear() {
   const g = new THREE.Group(), body = grp(g);
-  const BR = '#C98E5A', LT = '#F7E0C0', PK = '#FFB3BE';
-  outline(mesh(sph(0.4, 22, 16), BR, body, 0, 0.44, 0), 1.05).scale.set(1, 1.02, 0.9);
+  const BR = '#E6B989', LT = '#FFF3E2', PK = '#FFC4CF';
+  outline(mesh(sph(0.4, 22, 16), BR, body, 0, 0.44, 0), 1.04).scale.set(1, 1.02, 0.9);
   mesh(sph(0.27, 18, 14), LT, body, 0, 0.4, 0.25).scale.set(0.95, 1.0, 0.5);
-  mesh(heartGeo(0.07, 0.025), PK, body, 0, 0.42, 0.39);
+  mesh(heartGeo(0.06, 0.022), '#FF9EBB', body, 0, 0.4, 0.39);
+  bow(body, 0, 0.69, 0.33, '#FF8FB0', 1.0);
   const head = grp(body, 0, 1.04, 0), R = 0.42;
-  outline(mesh(sph(R, 30, 22), BR, head, 0, 0, 0), 1.04).scale.set(1.05, 0.95, 0.95);
-  mesh(sph(0.17, 16, 12), LT, head, 0, -0.11, 0.3).scale.set(1.25, 0.85, 0.75);
-  mesh(sph(0.065, 12, 10), '#3A2630', head, 0, -0.04, 0.43).scale.set(1.35, 0.9, 0.8);
-  mesh(sph(0.018, 6, 4), SHINE, head, 0.025, -0.02, 0.48);
-  const m = mesh(tor(0.05, 0.014, PI, 14), '#3A2630', head, 0, -0.15, 0.41); m.rotation.z = PI;
+  outline(mesh(sph(R, 30, 22), BR, head, 0, 0, 0), 1.035).scale.set(1.06, 0.94, 0.95);
+  mesh(sph(0.15, 16, 12), LT, head, 0, -0.13, 0.31).scale.set(1.3, 0.8, 0.72);
+  mesh(sph(0.045, 12, 10), '#6A4446', head, 0, -0.08, 0.42).scale.set(1.35, 0.9, 0.8);
+  mesh(sph(0.013, 6, 4), SHINE, head, 0.016, -0.065, 0.455);
+  const m = mesh(tor(0.03, 0.011, PI, 12), '#6A4446', head, 0, -0.16, 0.415); m.rotation.z = PI;
   for (const s of [-1, 1]) {
-    cuteEye(head, s * 0.16, 0.06, 0.36, 0.078, '#6A4A3A');
-    outline(mesh(sph(0.13, 14, 10), BR, head, s * 0.31, 0.31, -0.03), 1.08);
-    mesh(sph(0.078, 12, 8), PK, head, s * 0.31, 0.31, 0.09).scale.z = 0.45;
-    const ch = mesh(sph(0.07, 12, 8), '#FF9EB5', head, s * 0.28, -0.1, 0.29); ch.scale.set(1.15, 0.75, 0.3);
+    cuteEye(head, s * 0.16, 0.0, 0.385, 0.05);
+    outline(mesh(sph(0.13, 14, 10), BR, head, s * 0.31, 0.3, -0.03), 1.06);
+    mesh(sph(0.078, 12, 8), PK, head, s * 0.31, 0.3, 0.09).scale.z = 0.45;
+    const ch = mesh(sph(0.07, 12, 8), '#FFB3C6', head, s * 0.27, -0.12, 0.3); ch.scale.set(1.2, 0.7, 0.28);
   }
-  const hat = grp(head, 0.06, 0.42, -0.02); hat.rotation.z = -0.22;
-  outline(mesh(cone(0.16, 0.36, 18), '#8FD0FA', hat, 0, 0.12, 0), 1.06);
-  mesh(tor(0.145, 0.03, PI * 2, 18), '#FF8FB8', hat, 0, -0.04, 0).rotation.x = PI / 2;
-  mesh(tor(0.085, 0.025, PI * 2, 14), '#FFD23F', hat, 0, 0.12, 0).rotation.x = PI / 2;
-  outline(mesh(sph(0.06, 10, 8), '#FFD23F', hat, 0, 0.31, 0), 1.1);
-  const arm = (s) => { const A = grp(body, s * 0.36, 0.62, 0.05); outline(mesh(sph(0.12, 14, 10), BR, A, 0, -0.13, 0), 1.08).scale.set(1, 1.5, 1); return A; };
+  const hat = grp(head, -0.12, 0.38, 0.0); hat.rotation.z = 0.32;
+  outline(mesh(cone(0.12, 0.28, 18), '#B8EBD6', hat, 0, 0.1, 0), 1.06);
+  mesh(tor(0.11, 0.022, PI * 2, 18), '#FFC4D6', hat, 0, -0.03, 0).rotation.x = PI / 2;
+  outline(mesh(sph(0.05, 10, 8), '#FFE58A', hat, 0, 0.25, 0), 1.1);
+  const arm = (s) => { const A = grp(body, s * 0.36, 0.62, 0.05); outline(mesh(sph(0.12, 14, 10), BR, A, 0, -0.13, 0), 1.06).scale.set(1, 1.5, 1); return A; };
   const armL = arm(-1), armR = arm(1);
   for (const s of [-1, 1]) {
-    outline(mesh(sph(0.15, 14, 10), BR, body, s * 0.2, 0.1, 0.2), 1.08).scale.set(1, 0.8, 1.3);
+    outline(mesh(sph(0.15, 14, 10), BR, body, s * 0.2, 0.1, 0.2), 1.06).scale.set(1, 0.8, 1.3);
     mesh(sph(0.075, 12, 8), PK, body, s * 0.2, 0.1, 0.39).scale.set(1, 0.9, 0.3);
   }
   blob(g, 0.5);
-  g.userData = { body, head, armL, armR, eyes: head.children.filter(c => c.isGroup && c !== hat) };
+  g.userData = { body, head, armL, armR, eyes: head.children.filter(c => c.isGroup && c !== hat && c.children.length === 2) };
   return g;
 }
 function strawberryModel(parent, x = 0, y = 0, z = 0, s = 1) {
