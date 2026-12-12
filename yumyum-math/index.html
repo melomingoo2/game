@@ -1,0 +1,1016 @@
+<!doctype html>
+<!-- PROTOTYPE - NOT FOR PRODUCTION -->
+<!-- Question: 만 6세 아이가 과일 그림의 도움으로 ?가 끝에 있든 가운데 있든 덧셈·뺄셈을 풀어 낼까? -->
+<!-- Date: 2026-12-10 -->
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#CDEBFA">
+<meta name="title-en" content="Yum-Yum Math">
+<title>냠냠 셈놀이</title>
+<style>
+  html, body {
+    margin: 0; height: 100%; background: #FFF6E3; overflow: hidden;
+    touch-action: none; user-select: none; -webkit-user-select: none;
+    -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
+    overscroll-behavior: none;
+  }
+  #wrap {
+    position: fixed;
+    top: env(safe-area-inset-top, 0px); bottom: env(safe-area-inset-bottom, 0px);
+    left: env(safe-area-inset-left, 0px); right: env(safe-area-inset-right, 0px);
+    display: flex; align-items: center; justify-content: center;
+  }
+  canvas { display: block; touch-action: none; }
+  #rotate {
+    display: none; position: fixed; inset: 0; z-index: 10; background: #FFF6E3;
+    flex-direction: column; align-items: center; justify-content: center; gap: 24px;
+    font: bold 40px "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif; color: #5B3A24;
+  }
+  @media (orientation: portrait) { #rotate { display: flex; } }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="game"></canvas></div>
+<div id="rotate">
+  <svg width="220" height="180" viewBox="0 0 220 180" aria-hidden="true">
+    <rect x="70" y="10" width="80" height="140" rx="14" fill="#fff" stroke="#5B3A24" stroke-width="6" opacity="0.45"/>
+    <rect x="40" y="60" width="140" height="80" rx="14" fill="#F2766B" stroke="#5B3A24" stroke-width="6"/>
+    <path d="M160 30 q40 10 36 50" fill="none" stroke="#5B3A24" stroke-width="6" stroke-linecap="round"/>
+    <path d="M184 70 l12 12 l10 -16" fill="none" stroke="#5B3A24" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+  <div>가로로 돌려 주세요</div>
+</div>
+<script>
+// Language for the whole six-year service: picked on the hub and kept in localStorage
+// ('six-year.lang'); ?lang=ko or ?lang=en in the address picks it too, and is kept.
+window.LANG = (function () {
+  var q = new URLSearchParams(location.search).get('lang'), l = null;
+  try { if (q === 'ko' || q === 'en') localStorage.setItem('six-year.lang', q); l = localStorage.getItem('six-year.lang'); } catch (e) { l = q; }
+  return l === 'en' ? 'en' : 'ko';
+})();
+document.documentElement.lang = window.LANG;
+</script>
+<script src="config.js"></script>
+<script src="reward.js"></script>
+<script>document.write('<script src="' + (window.LANG === 'en' ? 'voice.en.js' : 'voice.js') + '"><\/script>');</script>
+<script>
+'use strict';
+const LANG = window.LANG; // 'ko' or 'en'
+if (LANG === 'en') document.querySelector('#rotate div').textContent = 'Please turn sideways';
+// 냠냠 셈놀이: addition and subtraction for ~6-year-olds. A hungry bear cub; each right answer
+// feeds it fruit. Two versions: fruit (every number shows that many fruits) and number (numbers
+// only). Questions "a + b = ?" and "a + ? = c", mixed with subtraction. No failure, no timer.
+
+// ---- Built to be checked ----------------------------------------------------------------
+const params = new URLSearchParams(location.search);
+const tune = new Proxy({}, { get: (_, k) => CONFIG[k].value }); // live: tune.speed is CONFIG.speed.value
+const STEP = 1 / 60;            // simulation step in seconds; motion is per second, never per frame
+let W = 1280, H = 720;          // logical size: W fixed, H follows the screen (720 at 16:9, 800 at 16:10, 960 at 4:3)
+const FONT = '"Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif';
+const TITLE = LANG === 'en' ? 'Yum-Yum Math' : '냠냠 셈놀이';
+const HUB_URL = '../index.html'; // the hub page: six-year/index.html, one folder up from six-year/<name>/
+const SAVE_KEY = 'yumyum-math.v1';
+const clock = window.GAME_CLOCK || { now: () => performance.now() / 1000 }; // a check may inject one
+const CHEAP = params.get('render') === 'cheap';
+const CHECKED = !!(window.GAME_CLOCK || navigator.webdriver); // a check: fresh save so runs repeat
+let seed;
+function rng() { // mulberry32; every gameplay random call reads this, never Math.random
+  seed = (seed + 0x6D2B79F5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), seed | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+const ri = (lo, hi) => lo + Math.floor(rng() * (hi - lo + 1)); // whole number lo..hi
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const events = []; // window.game.events: anything the game wants a run to see
+
+// ---- Screen ---------------------------------------------------------------------------
+const wrap = document.getElementById('wrap');
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+let bg = null; // the meadow, drawn once per size
+function fit() { // fills the safe area at 4:3, 16:10 or 16:9
+  const aw = wrap.clientWidth || innerWidth, ah = wrap.clientHeight || innerHeight;
+  H = Math.round(Math.min(960, Math.max(720, W * ah / aw)));
+  const k = Math.min(aw / W, ah / H);
+  const r = Math.min(k * (devicePixelRatio || 1), 2.5);
+  canvas.width = Math.round(W * r); canvas.height = Math.round(H * r);
+  canvas.style.width = Math.round(W * k) + 'px'; canvas.style.height = Math.round(H * k) + 'px';
+  ctx.setTransform(r, 0, 0, r, 0, 0); ctx.imageSmoothingEnabled = true;
+  bg = makeBackground(r);
+}
+function text(s, x, y, size, c, align = 'center', outline = null) {
+  ctx.font = `bold ${size}px ${FONT}`; ctx.textAlign = align; ctx.textBaseline = 'middle';
+  if (outline) { ctx.lineJoin = 'round'; ctx.lineWidth = size * 0.18; ctx.strokeStyle = outline; ctx.strokeText(s, x, y); }
+  ctx.fillStyle = c; ctx.fillText(s, x, y);
+}
+function rr(x, y, w, h, r) { // rounded rect path (no ctx.roundRect: older iPads)
+  r = Math.min(r, w / 2, h / 2);
+  ctx.beginPath(); ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+function ell(x, y, rx, ry, col, rot = 0) { ctx.beginPath(); ctx.ellipse(x, y, rx, ry, rot, 0, Math.PI * 2); ctx.fillStyle = col; ctx.fill(); }
+function poly(pts, col, lw = 0, stroke = null) {
+  ctx.beginPath(); ctx.moveTo(pts[0], pts[1]);
+  for (let i = 2; i < pts.length; i += 2) ctx.lineTo(pts[i], pts[i + 1]);
+  ctx.closePath(); ctx.fillStyle = col; ctx.fill();
+  if (lw) { ctx.lineWidth = lw; ctx.strokeStyle = stroke; ctx.lineJoin = 'round'; ctx.stroke(); }
+}
+function line(pts, lw, col) {
+  ctx.beginPath(); ctx.moveTo(pts[0], pts[1]);
+  for (let i = 2; i < pts.length; i += 2) ctx.lineTo(pts[i], pts[i + 1]);
+  ctx.lineWidth = lw; ctx.strokeStyle = col; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.stroke();
+}
+function starPath(x, y, R, r, rot = 0, n = 5) {
+  ctx.beginPath();
+  for (let i = 0; i < n * 2; i++) {
+    const a = rot - Math.PI / 2 + i * Math.PI / n, d = i % 2 ? r : R;
+    ctx.lineTo(x + Math.cos(a) * d, y + Math.sin(a) * d);
+  }
+  ctx.closePath();
+}
+
+// The meadow: sky, soft clouds, two green hills, little flowers.
+function makeBackground(r) {
+  const c = document.createElement('canvas');
+  c.width = Math.round(W * r); c.height = Math.round(H * r);
+  const g = c.getContext('2d'); g.setTransform(r, 0, 0, r, 0, 0);
+  const sky = g.createLinearGradient(0, 0, 0, H);
+  sky.addColorStop(0, '#BFE6FA'); sky.addColorStop(0.7, '#EAF7FB'); sky.addColorStop(1, '#FFF6E3');
+  g.fillStyle = sky; g.fillRect(0, 0, W, H);
+  const cloud = (x, y, s) => {
+    g.fillStyle = 'rgba(255,255,255,0.92)';
+    [[0, 0, 46, 30], [-40, 10, 34, 22], [42, 8, 38, 24], [10, -18, 30, 24]].forEach(([dx, dy, rx, ry]) => {
+      g.beginPath(); g.ellipse(x + dx * s, y + dy * s, rx * s, ry * s, 0, 0, Math.PI * 2); g.fill();
+    });
+  };
+  cloud(300, 120, 1.0); cloud(1150, 170, 0.8); cloud(760, 60, 0.55);
+  const hill = (y0, amp, col, ph) => {
+    g.fillStyle = col; g.beginPath(); g.moveTo(0, H);
+    for (let x = 0; x <= W; x += 20) g.lineTo(x, y0 + Math.sin(x / 260 + ph) * amp);
+    g.lineTo(W, H); g.closePath(); g.fill();
+  };
+  hill(H - 230, 26, '#CFEDB4', 0.8); hill(H - 150, 18, '#AEDC8F', 2.4);
+  let s = 11; const fr = () => ((s = (s * 16807) % 2147483647) / 2147483647); // decor only, not gameplay
+  for (let i = 0; i < 26; i++) { // tiny flowers
+    const x = fr() * W, y = H - 120 + fr() * 110, col = ['#FFFFFF', '#FFD86B', '#F7A8B8'][i % 3];
+    for (let k = 0; k < 5; k++) { const a = k * Math.PI * 0.4; g.fillStyle = col; g.beginPath(); g.ellipse(x + Math.cos(a) * 4, y + Math.sin(a) * 4, 3.2, 3.2, 0, 0, Math.PI * 2); g.fill(); }
+    g.fillStyle = '#F2A33A'; g.beginPath(); g.ellipse(x, y, 2.4, 2.4, 0, 0, Math.PI * 2); g.fill();
+  }
+  return c;
+}
+
+// ---- Figures, all drawn in code ---------------------------------------------------------
+const FRUITS = ['apple', 'banana', 'grape', 'strawberry', 'orange'];
+function leaf(x, y, s, rot, col = '#5DB04B') {
+  ctx.save(); ctx.translate(x, y); ctx.rotate(rot);
+  ctx.beginPath(); ctx.moveTo(0, 0); ctx.quadraticCurveTo(s * 0.5, -s * 0.45, s, 0); ctx.quadraticCurveTo(s * 0.5, s * 0.45, 0, 0);
+  ctx.fillStyle = col; ctx.fill(); ctx.restore();
+}
+function drawFruit(kind, x, y, s, alpha = 1) { // s: about the fruit's width
+  ctx.save(); ctx.globalAlpha *= alpha; ctx.translate(x, y);
+  const h = s / 2;
+  if (kind === 'apple') {
+    ctx.beginPath(); ctx.moveTo(0, -h * 0.55);
+    ctx.bezierCurveTo(h * 0.5, -h * 1.05, h * 1.15, -h * 0.55, h * 0.95, h * 0.2);
+    ctx.bezierCurveTo(h * 0.8, h * 0.85, h * 0.35, h * 1.0, 0, h * 0.82);
+    ctx.bezierCurveTo(-h * 0.35, h * 1.0, -h * 0.8, h * 0.85, -h * 0.95, h * 0.2);
+    ctx.bezierCurveTo(-h * 1.15, -h * 0.55, -h * 0.5, -h * 1.05, 0, -h * 0.55);
+    ctx.fillStyle = '#E84B3C'; ctx.fill(); ctx.lineWidth = Math.max(1.5, s * 0.05); ctx.strokeStyle = '#A8302A'; ctx.stroke();
+    ell(-h * 0.45, -h * 0.25, h * 0.16, h * 0.28, 'rgba(255,255,255,0.55)', 0.5);
+    line([0, -h * 0.5, h * 0.12, -h * 0.95], Math.max(2, s * 0.07), '#7A4A2A');
+    leaf(h * 0.1, -h * 0.85, h * 0.6, -0.5);
+  } else if (kind === 'banana') {
+    ctx.rotate(-0.35);
+    ctx.beginPath(); ctx.moveTo(-h * 0.95, -h * 0.35);
+    ctx.quadraticCurveTo(-h * 0.2, h * 0.95, h * 0.95, -h * 0.45);
+    ctx.quadraticCurveTo(h * 0.95, -h * 0.05, h * 0.75, h * 0.05);
+    ctx.quadraticCurveTo(-h * 0.15, h * 0.65, -h * 0.85, -h * 0.05);
+    ctx.closePath(); ctx.fillStyle = '#FFD84A'; ctx.fill(); ctx.lineWidth = Math.max(1.5, s * 0.05); ctx.strokeStyle = '#C99A1E'; ctx.stroke();
+    line([-h * 0.55, h * 0.05, h * 0.5, -h * 0.05], Math.max(1, s * 0.03), 'rgba(201,154,30,0.6)');
+    ell(-h * 0.92, -h * 0.25, h * 0.1, h * 0.14, '#6B4A22');
+    ell(h * 0.92, -h * 0.3, h * 0.08, h * 0.16, '#6B4A22');
+  } else if (kind === 'grape') {
+    const pts = [[0, h * 0.75], [-h * 0.33, h * 0.35], [h * 0.33, h * 0.35], [-h * 0.62, -h * 0.05], [0, -h * 0.05], [h * 0.62, -h * 0.05], [-h * 0.33, -h * 0.42], [h * 0.33, -h * 0.42]];
+    for (const [px, py] of pts.reverse()) {
+      ell(px, py, h * 0.3, h * 0.3, '#8E5BC4');
+      ctx.lineWidth = Math.max(1, s * 0.03); ctx.strokeStyle = '#5E3590'; ctx.stroke();
+      ell(px - h * 0.1, py - h * 0.1, h * 0.08, h * 0.08, 'rgba(255,255,255,0.6)');
+    }
+    line([0, -h * 0.6, h * 0.08, -h * 0.95], Math.max(2, s * 0.06), '#7A4A2A');
+    leaf(h * 0.06, -h * 0.75, h * 0.6, -0.3);
+  } else if (kind === 'strawberry') {
+    ctx.beginPath(); ctx.moveTo(0, h * 0.95);
+    ctx.bezierCurveTo(-h * 0.7, h * 0.55, -h * 1.0, -h * 0.25, -h * 0.65, -h * 0.55);
+    ctx.quadraticCurveTo(0, -h * 0.8, h * 0.65, -h * 0.55);
+    ctx.bezierCurveTo(h * 1.0, -h * 0.25, h * 0.7, h * 0.55, 0, h * 0.95);
+    ctx.fillStyle = '#F2475A'; ctx.fill(); ctx.lineWidth = Math.max(1.5, s * 0.05); ctx.strokeStyle = '#B02A3A'; ctx.stroke();
+    for (const [px, py] of [[-0.35, -0.2], [0.05, -0.3], [0.4, -0.15], [-0.2, 0.15], [0.22, 0.12], [0, 0.45], [-0.45, 0.1], [0.45, 0.2]])
+      ell(px * h, py * h, h * 0.05, h * 0.08, '#FFE48A');
+    for (let k = 0; k < 5; k++) leaf(0, -h * 0.6, h * 0.55, -Math.PI / 2 + (k - 2) * 0.6, '#4FA845');
+  } else { // orange
+    ctx.beginPath(); ctx.ellipse(0, h * 0.08, h * 0.9, h * 0.85, 0, 0, Math.PI * 2);
+    ctx.fillStyle = '#FF9B2E'; ctx.fill(); ctx.lineWidth = Math.max(1.5, s * 0.05); ctx.strokeStyle = '#C96A12'; ctx.stroke();
+    for (const [px, py] of [[-0.4, 0.3], [0.3, 0.45], [0.5, -0.05], [-0.1, 0.55], [-0.55, -0.1]]) ell(px * h, py * h, h * 0.04, h * 0.04, '#E07E1C');
+    ell(-h * 0.38, -h * 0.25, h * 0.14, h * 0.24, 'rgba(255,255,255,0.5)', 0.6);
+    ell(0, -h * 0.72, h * 0.1, h * 0.07, '#7A4A2A');
+    leaf(h * 0.02, -h * 0.75, h * 0.62, -0.35);
+  }
+  ctx.restore();
+}
+
+// The bear cub. st: { mouth 0..1 open, chew phase, cheek 0..1 puffed, happy, blink, wave }.
+function drawBear(x, base, s, st = {}) {
+  const brown = '#A0693E', dark = '#6E4424', cream = '#F6DDB5', pink = '#F4A3A8';
+  ell(x, base - 0.72 * s, 0.78 * s, 0.8 * s, brown); // body
+  ell(x, base - 0.62 * s, 0.5 * s, 0.56 * s, cream); // belly
+  const wave = st.wave ? Math.sin(st.wave * 6) * 0.35 : 0;
+  ell(x - 0.78 * s, base - 0.78 * s, 0.22 * s, 0.4 * s, brown, 0.5);
+  ctx.save(); ctx.translate(x + 0.72 * s, base - 0.95 * s); ctx.rotate(st.wave ? -2.2 + wave : -0.5);
+  ell(0, 0.28 * s, 0.22 * s, 0.42 * s, brown); ell(0, 0.6 * s, 0.17 * s, 0.14 * s, cream); ctx.restore();
+  const hy = base - 1.78 * s; // head
+  for (const sx of [-1, 1]) { ell(x + sx * 0.52 * s, hy - 0.5 * s, 0.25 * s, 0.25 * s, brown); ell(x + sx * 0.52 * s, hy - 0.5 * s, 0.14 * s, 0.14 * s, pink); }
+  ell(x, hy, 0.74 * s, 0.64 * s, brown);
+  const ck = 0.13 + 0.09 * (st.cheek || 0); // cheeks puff when chewing
+  for (const sx of [-1, 1]) ell(x + sx * 0.46 * s, hy + 0.2 * s, ck * s, ck * 0.8 * s, 'rgba(244,140,150,0.75)');
+  ell(x, hy + 0.22 * s, 0.34 * s, 0.26 * s, cream); // muzzle
+  ell(x, hy + 0.08 * s, 0.11 * s, 0.08 * s, dark);  // nose
+  for (const sx of [-1, 1]) {
+    const ex = x + sx * 0.27 * s, ey = hy - 0.12 * s;
+    if (st.happy) { ctx.beginPath(); ctx.arc(ex, ey + 0.04 * s, 0.09 * s, Math.PI * 1.1, Math.PI * 1.9); ctx.lineWidth = 0.05 * s; ctx.strokeStyle = dark; ctx.lineCap = 'round'; ctx.stroke(); }
+    else if (st.blink) line([ex - 0.07 * s, ey, ex + 0.07 * s, ey], 0.045 * s, dark);
+    else { ell(ex, ey, 0.075 * s, 0.095 * s, dark); ell(ex + 0.025 * s, ey - 0.035 * s, 0.025 * s, 0.025 * s, '#fff'); }
+  }
+  const my = hy + 0.27 * s, open = st.mouth || 0; // mouth
+  if (open > 0.05) {
+    ell(x, my + 0.04 * s, 0.14 * s, 0.05 * s + 0.13 * s * open, '#8C2E2E');
+    ell(x, my + 0.04 * s + 0.07 * s * open, 0.08 * s, 0.04 * s * open + 0.01 * s, '#F27A85');
+  } else {
+    const c = st.chew ? Math.sin(st.chew * 18) * 0.03 * s : 0;
+    ctx.beginPath(); ctx.moveTo(x - 0.11 * s, my - 0.01 * s + c);
+    ctx.quadraticCurveTo(x - 0.055 * s, my + 0.07 * s, x, my + c);
+    ctx.quadraticCurveTo(x + 0.055 * s, my + 0.07 * s, x + 0.11 * s, my - 0.01 * s + c);
+    ctx.lineWidth = 0.04 * s; ctx.strokeStyle = dark; ctx.lineCap = 'round'; ctx.stroke();
+  }
+}
+function drawStump(cx, top, w) { // the tree-stump table in front of the bear
+  const h = 90;
+  rr(cx - w / 2, top, w, h + 40, 18); ctx.fillStyle = '#B9814F'; ctx.fill();
+  for (let i = 1; i < 5; i++) line([cx - w / 2 + i * w / 5, top + 22, cx - w / 2 + i * w / 5 + 6, top + h + 30], 3, 'rgba(110,68,36,0.35)');
+  ell(cx, top, w / 2, 24, '#E3B37C'); ctx.lineWidth = 4; ctx.strokeStyle = '#B9814F'; ctx.stroke();
+  for (const k of [0.7, 0.45, 0.2]) { ctx.beginPath(); ctx.ellipse(cx, top, w / 2 * k, 24 * k, 0, 0, Math.PI * 2); ctx.lineWidth = 2.5; ctx.strokeStyle = 'rgba(160,105,62,0.55)'; ctx.stroke(); }
+}
+function drawStar(x, y, R, filled, pop = 0) {
+  const k = 1 + pop * 0.35;
+  starPath(x, y + 3, R * k, R * 0.48 * k); ctx.fillStyle = filled ? '#D99A16' : 'rgba(0,0,0,0.08)'; ctx.fill();
+  starPath(x, y, R * k, R * 0.48 * k); ctx.fillStyle = filled ? '#FFD23F' : 'rgba(255,255,255,0.7)'; ctx.fill();
+  ctx.lineWidth = 3; ctx.strokeStyle = filled ? '#D99A16' : 'rgba(150,120,80,0.45)'; ctx.lineJoin = 'round'; ctx.stroke();
+  if (filled) ell(x - R * 0.25 * k, y - R * 0.2 * k, R * 0.14, R * 0.09, 'rgba(255,255,255,0.7)', -0.5);
+}
+function drawSticker(x, y, r, kind, tilt = 0) { // a scalloped badge with a fruit on it
+  ctx.save(); ctx.translate(x, y); ctx.rotate(tilt);
+  const edge = dy => { ctx.beginPath(); for (let i = 0; i <= 48; i++) { const a = i / 48 * Math.PI * 2, d = r * (1 + 0.07 * Math.cos(a * 12)); ctx.lineTo(Math.cos(a) * d, Math.sin(a) * d + dy); } };
+  edge(4); ctx.fillStyle = 'rgba(0,0,0,0.12)'; ctx.fill();
+  edge(0); ctx.fillStyle = '#FFFFFF'; ctx.fill(); ctx.lineWidth = 4; ctx.strokeStyle = '#FFB547'; ctx.stroke();
+  ctx.beginPath(); ctx.arc(0, 0, r * 0.78, 0, Math.PI * 2); ctx.fillStyle = '#FFF1C9'; ctx.fill();
+  drawFruit(kind, 0, 2, r * 1.0);
+  ctx.restore();
+}
+function drawFinger(x, y, s) { // a pointing hand, finger down, fingertip at (x, y)
+  ctx.save(); ctx.translate(x, y);
+  ctx.lineWidth = 4; ctx.strokeStyle = '#B27A4F'; ctx.fillStyle = '#FFE0C2';
+  rr(-s * 0.13, -s * 0.95, s * 0.26, s * 0.95, s * 0.13); ctx.fill(); ctx.stroke();
+  rr(-s * 0.38, -s * 1.5, s * 0.76, s * 0.66, s * 0.22); ctx.fillStyle = '#FFE0C2'; ctx.fill(); ctx.stroke();
+  for (const dx of [-0.2, 0, 0.2]) line([dx * s, -s * 1.47, dx * s, -s * 1.28], 3, '#B27A4F');
+  ell(0, -s * 0.12, s * 0.07, s * 0.05, '#F7C9A8');
+  ctx.restore();
+}
+function drawOp(op, x, y, s, col) { // + − = drawn as strokes
+  if (op === '+') { line([x - s, y, x + s, y], s * 0.42, col); line([x, y - s, x, y + s], s * 0.42, col); }
+  else if (op === '-') line([x - s, y, x + s, y], s * 0.42, col);
+  else { line([x - s, y - s * 0.42, x + s, y - s * 0.42], s * 0.36, col); line([x - s, y + s * 0.42, x + s, y + s * 0.42], s * 0.36, col); }
+}
+function drawBasket(x, y, w, part = 'all') { // the empty basket under the ? in the fruit version; part: all | handle | body
+  const h = w * 0.42;
+  if (part !== 'body') { ctx.beginPath(); ctx.arc(x, y - h * 0.2, w * 0.36, Math.PI * 1.05, Math.PI * 1.95); ctx.lineWidth = 6; ctx.strokeStyle = '#B9814F'; ctx.stroke(); }
+  if (part === 'handle') return;
+  poly([x - w / 2, y - h * 0.2, x + w / 2, y - h * 0.2, x + w * 0.38, y + h * 0.7, x - w * 0.38, y + h * 0.7], '#D9A066', 4, '#B9814F');
+  for (let i = 1; i < 4; i++) line([x - w / 2 + i * w / 4, y - h * 0.15, x - w * 0.38 + i * w * 0.19, y + h * 0.65], 2.5, 'rgba(140,90,50,0.5)');
+  line([x - w * 0.46, y + h * 0.15, x + w * 0.46, y + h * 0.15], 2.5, 'rgba(140,90,50,0.5)');
+}
+function bigButton(R, col, dark) {
+  rr(R.x, R.y + 8, R.w, R.h, Math.min(R.w, R.h) / 2.6); ctx.fillStyle = dark; ctx.fill();
+  rr(R.x, R.y, R.w, R.h, Math.min(R.w, R.h) / 2.6); ctx.fillStyle = col; ctx.fill();
+  ctx.lineWidth = 5; ctx.strokeStyle = dark; ctx.stroke();
+}
+function iconHouse(cx, cy, s) {
+  poly([cx - s * 0.5, cy - s * 0.02, cx, cy - s * 0.48, cx + s * 0.5, cy - s * 0.02], '#fff', 0);
+  rr(cx - s * 0.34, cy - s * 0.08, s * 0.68, s * 0.5, 4); ctx.fillStyle = '#fff'; ctx.fill();
+  rr(cx - s * 0.1, cy + s * 0.12, s * 0.2, s * 0.3, 3); ctx.fillStyle = '#E89A2E'; ctx.fill();
+}
+function iconSpeaker(cx, cy, s, off, col = '#fff') {
+  poly([cx - s * 0.42, cy - s * 0.14, cx - s * 0.2, cy - s * 0.14, cx + s * 0.06, cy - s * 0.38,
+        cx + s * 0.06, cy + s * 0.38, cx - s * 0.2, cy + s * 0.14, cx - s * 0.42, cy + s * 0.14], col, 0);
+  if (off) { line([cx + s * 0.18, cy - s * 0.18, cx + s * 0.44, cy + s * 0.18], 7, col); line([cx + s * 0.44, cy - s * 0.18, cx + s * 0.18, cy + s * 0.18], 7, col); }
+  else for (const k of [0.22, 0.38]) { ctx.beginPath(); ctx.arc(cx + s * 0.04, cy, s * k, -0.9, 0.9); ctx.lineWidth = 6; ctx.strokeStyle = col; ctx.lineCap = 'round'; ctx.stroke(); }
+}
+function iconPlay(cx, cy, s) { poly([cx - s * 0.3, cy - s * 0.4, cx + s * 0.42, cy, cx - s * 0.3, cy + s * 0.4], '#fff', 0); }
+function iconReplay(cx, cy, s) {
+  ctx.beginPath(); ctx.arc(cx, cy, s * 0.36, -Math.PI * 0.35, Math.PI * 1.35);
+  ctx.lineWidth = s * 0.16; ctx.strokeStyle = '#fff'; ctx.lineCap = 'round'; ctx.stroke();
+  const a = -Math.PI * 0.35, ex = cx + Math.cos(a) * s * 0.36, ey = cy + Math.sin(a) * s * 0.36;
+  poly([ex - s * 0.2, ey - s * 0.12, ex + s * 0.16, ey - s * 0.2, ex + s * 0.04, ey + s * 0.18], '#fff', 0);
+}
+function iconStart(cx, cy, s, col = '#fff') { // |◀◀ "back to the very start"
+  rr(cx - s * 0.46, cy - s * 0.36, s * 0.14, s * 0.72, s * 0.05); ctx.fillStyle = col; ctx.fill();
+  poly([cx - s * 0.3, cy, cx + s * 0.06, cy - s * 0.36, cx + s * 0.06, cy + s * 0.36], col);
+  poly([cx + s * 0.04, cy, cx + s * 0.42, cy - s * 0.36, cx + s * 0.42, cy + s * 0.36], col);
+}
+function iconCheck(cx, cy, s) { line([cx - s * 0.38, cy, cx - s * 0.1, cy + s * 0.3, cx + s * 0.42, cy - s * 0.32], s * 0.18, '#fff'); }
+function iconCross(cx, cy, s) { line([cx - s * 0.34, cy - s * 0.34, cx + s * 0.34, cy + s * 0.34], s * 0.18, '#fff'); line([cx + s * 0.34, cy - s * 0.34, cx - s * 0.34, cy + s * 0.34], s * 0.18, '#fff'); }
+function iconSwap(cx, cy, s) { // two arrows: change version
+  line([cx - s * 0.36, cy - s * 0.16, cx + s * 0.3, cy - s * 0.16], s * 0.13, '#fff');
+  poly([cx + s * 0.42, cy - s * 0.16, cx + s * 0.18, cy - s * 0.36, cx + s * 0.18, cy + s * 0.04], '#fff');
+  line([cx + s * 0.36, cy + s * 0.2, cx - s * 0.3, cy + s * 0.2], s * 0.13, '#fff');
+  poly([cx - s * 0.42, cy + s * 0.2, cx - s * 0.18, cy, cx - s * 0.18, cy + s * 0.4], '#fff');
+}
+
+// ---- Sound: Web Audio chirps, voice clips, mute ------------------------------------------
+let audio = null, muted = false;
+function startAudio() {
+  if (!audio) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC && !window.GAME_AUDIO) return;
+    const ac = window.GAME_AUDIO || new AC(); // a check may inject one
+    const out = ac.createGain(); out.gain.value = muted ? 0 : tune.volume;
+    out.connect(ac.destination);
+    const voiceOut = ac.createGain(); voiceOut.gain.value = tune.voiceVolume; voiceOut.connect(out);
+    audio = { ac, out, voiceOut };
+    decodeVoices();
+  }
+  if (audio.ac.state === 'suspended' && audio.ac.resume) audio.ac.resume();
+}
+function setMuted(m) { if (window.Reward) Reward.setMuted(m);
+  muted = m; if (audio) { audio.out.gain.value = m ? 0 : tune.volume; audio.voiceOut.gain.value = tune.voiceVolume; }
+  if (m) stopVoice();
+}
+addEventListener('tune', () => setMuted(muted));
+function chirp(f1, f2, dur, type = 'sine', vol = 0.25, delay = 0) {
+  if (!audio || muted || !audio.ac.createOscillator) return;
+  const t = audio.ac.currentTime + delay, o = audio.ac.createOscillator(), g = audio.ac.createGain();
+  o.type = type; o.frequency.setValueAtTime(f1, t); o.frequency.exponentialRampToValueAtTime(f2, t + dur);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.015);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(audio.out); o.start(t); o.stop(t + dur + 0.02);
+}
+const SFX = {
+  tap() { chirp(660, 880, 0.06, 'sine', 0.15); },
+  right() { [784, 659, 523].forEach((f, i) => chirp(f, f, 0.22, 'triangle', 0.18, i * 0.16)); },
+  wrong() { chirp(330, 290, 0.18, 'sine', 0.12); },
+  munch() { for (let i = 0; i < 3; i++) chirp(180, 120, 0.06, 'triangle', 0.14, i * 0.13); },
+  star() { chirp(1046, 1568, 0.16, 'triangle', 0.16); },
+  count() { chirp(880, 990, 0.07, 'sine', 0.1); },
+  fanfare() { [523, 659, 784, 659, 784, 1046].forEach((f, i) => chirp(f, f * 1.01, 0.22, 'triangle', 0.2, i * 0.12)); },
+};
+
+// Voice: neural-voice mp3 clips packed in voice.js, joined piece by piece ("일 더하기" + "일은?").
+// A clip that is missing or will not decode falls back to the browser's Korean speech.
+const VOICE_DATA = window.VOICE || {}, VOICE_TEXT = window.VOICE_TEXT || {};
+const clips = {}; // key -> { buf, from, len } with the silence trimmed off both ends
+let voiceSources = [], voiceDecoding = false;
+const VOICE_FIRST = ['choose', 'fruitMode', 'numberMode', 'hungry', 'ok1', 'ok2', 'ok3', 'ok4', 'yum'];
+function b64ToBuf(s) { const bin = atob(s), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u.buffer; }
+function trimClip(buf) {
+  const d = buf.getChannelData(0), th = 0.012, pad = Math.round(buf.sampleRate * 0.03);
+  let a = 0, b = d.length - 1;
+  while (a < b && Math.abs(d[a]) < th) a++;
+  while (b > a && Math.abs(d[b]) < th) b--;
+  a = Math.max(0, a - pad); b = Math.min(d.length - 1, b + pad);
+  return { buf, from: a / buf.sampleRate, len: Math.max(0.05, (b - a) / buf.sampleRate) };
+}
+function decodeVoices() { // one clip at a time, the first lines first, so an old tablet never stalls
+  if (voiceDecoding || !audio || !audio.ac.decodeAudioData) return; voiceDecoding = true;
+  const keys = VOICE_FIRST.filter(k => VOICE_DATA[k]).concat(Object.keys(VOICE_DATA).filter(k => !VOICE_FIRST.includes(k)));
+  let i = 0;
+  const next = () => {
+    if (i >= keys.length) return;
+    const k = keys[i++];
+    let done = false;
+    const go = () => { if (!done) { done = true; next(); } };
+    const ok = b => { try { clips[k] = trimClip(b); } catch (e) { /* skip this clip */ } go(); };
+    try {
+      const p = audio.ac.decodeAudioData(b64ToBuf(VOICE_DATA[k]), ok, go);
+      if (p && p.catch) p.catch(go);
+    } catch (e) { go(); }
+  };
+  next();
+}
+let koVoice = null, ttsUnlocked = false;
+const canSpeak = 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window;
+function pickVoice() { if (canSpeak) { const vs = speechSynthesis.getVoices().filter(v => /^ko/i.test(v.lang)); koVoice = vs.find(v => /yuna|google|samsung|neural/i.test(v.name)) || vs[0] || null; } }
+if (canSpeak) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
+function unlockTTS() { // iOS speaks only after a first utterance inside a tap
+  if (ttsUnlocked || !canSpeak) return; ttsUnlocked = true;
+  try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch (e) { /* clips still play */ }
+}
+function stopVoice() {
+  for (const s of voiceSources) { try { s.stop(); } catch (e) { /* already ended */ } }
+  voiceSources = [];
+  if (canSpeak) { try { speechSynthesis.cancel(); } catch (e) { /* none */ } }
+}
+/** Speaks the clips in order; returns about how long that takes, in seconds. */
+function speak(keys) {
+  keys = keys.filter(k => k && VOICE_TEXT[k] !== undefined);
+  const words = keys.map(k => VOICE_TEXT[k]).join(' ');
+  events.push({ type: 'say', keys: keys.join(','), text: words });
+  stopVoice();
+  const guess = 0.3 + words.length * 0.1;
+  if (muted || !keys.length) return guess;
+  if (audio && keys.every(k => clips[k])) {
+    const t0 = audio.ac.currentTime + 0.03; let t = t0;
+    for (const k of keys) {
+      const c = clips[k], src = audio.ac.createBufferSource();
+      src.buffer = c.buf; src.connect(audio.voiceOut); src.start(t, c.from, c.len);
+      voiceSources.push(src); t += c.len + tune.voiceGap;
+    }
+    return t - t0;
+  }
+  if (canSpeak) {
+    try {
+      const u = new SpeechSynthesisUtterance(words);
+      u.lang = 'ko-KR'; if (koVoice) u.voice = koVoice; u.rate = 0.9; u.pitch = 1.15;
+      speechSynthesis.speak(u);
+    } catch (e) { /* silent: the game still plays */ }
+  }
+  return guess;
+}
+
+// ---- Save: localStorage only, no account -------------------------------------------------
+const OPS = ['add', 'sub', 'mix']; // which sums a round asks: addition only, subtraction only, or both
+function loadSave() {
+  const fresh = { stickers: [], rounds: 0, op: 'mix' };
+  if (CHECKED) return fresh;
+  try {
+    const s = JSON.parse(localStorage.getItem(SAVE_KEY));
+    if (s && Array.isArray(s.stickers)) { if (!OPS.includes(s.op)) s.op = 'mix'; return s; }
+  } catch (e) { /* fresh */ }
+  return fresh;
+}
+/** Starts over from the very beginning: stickers, rounds and the difficulty they built up are cleared. */
+function resetProgress() {
+  if (window.Reward) Reward.reset('yumyum-math');
+  save = { stickers: [], rounds: 0, op: save.op };
+  if (!CHECKED) { try { localStorage.removeItem(SAVE_KEY); } catch (e) { /* private mode */ } }
+  persist();
+  events.push({ type: 'reset' });
+}
+function persist() { if (CHECKED) return; try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch (e) { /* private mode: play on */ } }
+let save = loadSave();
+
+// ---- Input: taps (Pointer Events), plus keys for checks -----------------------------------
+const down = new Set(), hit = new Set(), taps = [];
+const pressed = code => hit.has(code);
+addEventListener('keydown', e => {
+  startAudio();
+  if (!e.repeat) { down.add(e.code); hit.add(e.code); }
+  if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
+});
+addEventListener('keyup', e => down.delete(e.code));
+canvas.addEventListener('pointerdown', e => {
+  e.preventDefault(); startAudio(); unlockTTS();
+  const r = canvas.getBoundingClientRect();
+  taps.push({ x: (e.clientX - r.left) / r.width * W, y: (e.clientY - r.top) / r.height * H });
+});
+addEventListener('blur', () => down.clear());
+for (const ev of ['gesturestart', 'dblclick', 'contextmenu', 'selectstart']) document.addEventListener(ev, e => e.preventDefault());
+document.addEventListener('touchmove', e => e.preventDefault(), { passive: false });
+const inside = (t, R) => t.x >= R.x && t.x <= R.x + R.w && t.y >= R.y && t.y <= R.y + R.h;
+
+// Buttons on every screen: home (top-left), sound (top-right). 104 logical px: over 64 CSS px on a 1024-wide iPad.
+const homeBtn = () => ({ x: 24, y: 22, w: 104, h: 104 });
+const muteBtn = () => ({ x: W - 128, y: 22, w: 104, h: 104 });
+function drawCorner() {
+  const h = homeBtn(), m = muteBtn();
+  bigButton(h, '#FFB547', '#D98A1E'); iconHouse(h.x + h.w / 2, h.y + h.h / 2 + 4, 60);
+  bigButton(m, '#7FC8F0', '#4C9CC8'); iconSpeaker(m.x + m.w / 2, m.y + m.h / 2, 64, muted);
+}
+function cornerTap(t) { // true when a corner button took the tap
+  if (inside(t, muteBtn())) { setMuted(!muted); SFX.tap(); return true; }
+  if (inside(t, homeBtn())) { goHome(); return true; }
+  return false;
+}
+function goHome() {
+  stopVoice();
+  if (scene === 'title') { events.push({ type: 'hub' }); if (!CHECKED) location.href = HUB_URL; }
+  else scene = 'title'; // stickers are saved; the title's house goes on to the hub
+}
+
+// ---- Layout -----------------------------------------------------------------------------
+function bearSpot() { return { x: 190, base: H - 150, s: 108 }; }
+function bearMouth() { const b = bearSpot(); return { x: b.x, y: b.base - 1.78 * b.s + 0.3 * b.s }; }
+function boardRect() { return { x: 370, y: 150, w: 870, h: H - 150 - 270 }; }
+function cardRect(i) { const b = boardRect(), w = 196, h = 168; return { x: b.x + b.w / 2 + (i - 1) * 250 - w / 2, y: H - 222, w, h }; }
+function replayBtn() { const b = bearSpot(); return { x: b.x - 52, y: Math.max(150, b.base - 1.78 * b.s - 0.75 * b.s - 130), w: 104, h: 104 }; }
+const SEQ_W = [178, 84, 178, 84, 178], SEQ_GAP = 12;
+function slotX(j) { // centre x of piece j of "A op B = C"
+  const b = boardRect(), total = SEQ_W.reduce((a, c) => a + c, 0) + SEQ_GAP * 4;
+  let x = b.x + (b.w - total) / 2;
+  for (let k = 0; k < j; k++) x += SEQ_W[k] + SEQ_GAP;
+  return x + SEQ_W[j] / 2;
+}
+function numBox(j) { // the number tile of slot j (0, 2 or 4)
+  const b = boardRect(), w = SEQ_W[j], fruit = state.mode === 'fruit';
+  const h = fruit ? Math.min(124, b.h * 0.42) : Math.min(170, b.h * 0.62);
+  const y = fruit ? b.y + 24 : b.y + (b.h - h) / 2;
+  return { x: slotX(j) - w / 2, y, w, h };
+}
+function fruitSpots(j, n) { // where slot j's n fruits sit under its number
+  const nb = numBox(j), b = boardRect(), top = nb.y + nb.h + 12, areaH = b.y + b.h - 14 - top;
+  const cols = n <= 3 ? Math.max(1, n) : n <= 6 ? 3 : 5;
+  const rows = Math.ceil(n / cols);
+  const cell = Math.min(cols <= 3 ? 64 : 35, areaH / rows, (SEQ_W[j] - 4) / cols);
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const r = Math.floor(i / cols), c = i % cols, inRow = Math.min(cols, n - r * cols);
+    out.push({ x: slotX(j) + (c - (inRow - 1) / 2) * cell, y: top + areaH / 2 + (r - (rows - 1) / 2) * cell, s: cell * 0.86 });
+  }
+  return out;
+}
+
+// ---- Questions ----------------------------------------------------------------------------
+function maxFor(e) { // the biggest number at question index e
+  if (e < tune.blankFrom) return tune.maxEasy;
+  const span = Math.max(1, tune.questions - tune.blankFrom);
+  return Math.round(tune.maxEasy + (tune.maxHard - tune.maxEasy) * Math.min(1, (e - tune.blankFrom + 1) / span));
+}
+function makeQuestion(i) {
+  const e = Math.min(tune.questions - 1, i + state.shift);
+  const max = Math.max(2, maxFor(e));
+  const op = save.op;
+  const sub = op === 'sub' || (op === 'mix' && e >= tune.subFrom && (e === tune.subFrom || rng() < tune.subChance));
+  const blank = e >= tune.blankFrom && (e === tune.blankFrom || rng() < tune.blankChance);
+  let a, b, c, key;
+  for (let tries = 0; tries < 20; tries++) {
+    if (!sub) { c = ri(2, max); a = ri(1, c - 1); b = c - a; }
+    else { a = ri(2, max); b = ri(1, a - 1); c = a - b; }
+    key = `${a}${sub ? '-' : '+'}${b}${blank ? 'm' : 'e'}`;
+    if (key !== state.lastKey) break;
+  }
+  state.lastKey = key;
+  const answer = blank ? b : c;
+  return {
+    a, b, c, op: sub ? '-' : '+', blank, answer, e, max,
+    cards: makeCards(answer, e, max), fruit: FRUITS[ri(0, FRUITS.length - 1)],
+    misses: 0, wrong: [false, false, false], solved: false,
+  };
+}
+function makeCards(x, e, max) {
+  const hi = Math.max(max, x + 2), near = e >= tune.nearFrom;
+  const all = []; for (let v = 1; v <= hi; v++) if (v !== x) all.push(v);
+  let pool = all.filter(v => near ? Math.abs(v - x) <= 2 : Math.abs(v - x) >= tune.farGap);
+  if (pool.length < 2) pool = all.slice();
+  const pick = () => pool.splice(ri(0, pool.length - 1), 1)[0];
+  const vals = [x, pick(), pick()];
+  for (let i = vals.length - 1; i > 0; i--) { const j = ri(0, i); [vals[i], vals[j]] = [vals[j], vals[i]]; }
+  return vals;
+}
+function questionKeys(q) {
+  if (!q.blank) return [(q.op === '+' ? 'p' : 'm') + q.a, 'q' + q.b];
+  return [(q.op === '+' ? 'pa' : 'ma') + q.a, 'be' + q.c];
+}
+function readBackKeys(q) { return [(q.op === '+' ? 'p' : 'm') + q.a, 's' + q.b, 'n' + q.c]; }
+function slotValue(q, j) { return j === 0 ? q.a : j === 2 ? q.b : q.c; }
+function hiddenSlot(q) { return q.blank ? 2 : 4; }
+// Which fruits the fruit version counts aloud after a wrong tap: always the answer's fruits.
+function countList(q) {
+  const L = [];
+  if (!q.blank && q.op === '+') { for (let i = 0; i < q.a; i++) L.push([0, i]); for (let i = 0; i < q.b; i++) L.push([2, i]); }
+  else if (!q.blank) for (let i = 0; i < q.c; i++) L.push([0, i]);
+  else if (q.op === '+') for (let i = q.a; i < q.c; i++) L.push([4, i]);
+  else for (let i = q.c; i < q.a; i++) L.push([0, i]);
+  return L;
+}
+
+// ---- Scenes ---------------------------------------------------------------------------
+let scene, state;
+function reset() {
+  seed = Number(params.get('seed')) || CONFIG.seed;
+  const mode = (state && state.mode) || params.get('mode') || 'fruit';
+  // state.gained: what this run gained, the line the results screen shows.
+  state = {
+    t: 0, mode, index: 0, score: 0, gained: '', q: null, lastKey: '',
+    shift: Math.min(tune.maxShift, Math.floor(save.stickers.length / tune.stickersPerShift)),
+    phase: 'ask', nextAt: 0, flying: [], bounce: {}, counting: null, cardPop: [0, 0, 0], shake: [0, 0, 0],
+    starPop: 0, bear: { mouth: 0, cheekT: -9, happyT: -9 }, revealT: -9, fingerT: -1,
+    seenSub: false, seenBlank: false, blinkT: 2, sticker: null, sparks: [], againAt: 0,
+  };
+}
+function startRound() { reset(); scene = 'play'; nextQuestion(true); }
+function nextQuestion(first) {
+  const q = makeQuestion(state.index);
+  state.q = q; state.phase = 'ask'; state.counting = null; state.revealT = -9; state.bounce = {};
+  state.cardPop = [0, 0, 0]; state.shake = [0, 0, 0];
+  const pre = [];
+  if (first) pre.push('hungry');
+  if (q.op === '-' && !state.seenSub) { state.seenSub = true; if (!first && save.op === 'mix') pre.push('subIntro'); }
+  if (q.blank && !state.seenBlank) { state.seenBlank = true; pre.push('blankIntro'); }
+  const dur = speak(pre.concat(questionKeys(q)));
+  if (first && save.rounds === 0) state.fingerT = state.t + dur + tune.fingerHintDelay;
+  events.push({ type: 'question', text: `${q.a}${q.op}${q.blank ? '?' : q.b}=${q.blank ? q.c : '?'}`, answer: q.answer });
+}
+function choose(i) { // a card was picked
+  const q = state.q;
+  if (state.phase !== 'ask' || q.wrong[i]) return;
+  state.cardPop[i] = 1;
+  if (q.cards[i] === q.answer) {
+    q.solved = true; state.phase = 'right'; state.score++; state.index++;
+    state.revealT = state.t; state.fingerT = -1; state.counting = null;
+    SFX.right();
+    const dur = speak(['ok' + ri(1, 4)].concat(readBackKeys(q), ['yum']));
+    launchFruit(q);
+    state.nextAt = state.t + Math.max(tune.afterRight, dur + 0.35);
+    events.push({ type: 'right', answer: q.answer });
+  } else {
+    q.misses++; q.wrong[i] = true; state.shake[i] = 1; state.fingerT = -1;
+    SFX.wrong();
+    events.push({ type: 'wrong', picked: q.cards[i] });
+    if (state.mode === 'fruit') {
+      const dur = speak(['retryFruit']);
+      state.counting = { list: countList(q), k: -1, next: state.t + dur + 0.2, hintAfter: q.misses >= tune.hintAfterMisses };
+    } else speak([q.misses >= tune.hintAfterMisses ? 'hint' : (q.misses % 2 ? 'retry2' : 'retry1')]);
+  }
+}
+function launchFruit(q) {
+  const m = bearMouth();
+  let from;
+  if (state.mode === 'fruit') from = fruitSpots(hiddenSlot(q), q.answer).slice(0, tune.maxFlying);
+  else { const nb = numBox(hiddenSlot(q)); from = []; for (let i = 0; i < Math.min(3, q.answer); i++) from.push({ x: nb.x + nb.w / 2 + (i - 1) * 44, y: nb.y + nb.h / 2, s: 56 }); }
+  from.forEach((p, i) => state.flying.push({ x0: p.x, y0: p.y, x1: m.x, y1: m.y, s: Math.max(44, p.s), t0: state.t + 0.25 + i * tune.flyStagger, kind: q.fruit, done: false }));
+}
+function finishRound() {
+  const kind = FRUITS[save.stickers.length % FRUITS.length];
+  save.stickers.push(kind); save.rounds++; persist();
+  state.rewardFull = !!(window.Reward && Reward.earn('yumyum-math', { board: 12, total: save.stickers.length }).full); // full board: the gift overlay speaks instead of 'again'
+  state.sticker = { kind, t: state.t };
+  state.gained = `스티커 ${save.stickers.length}장`;
+  scene = 'results';
+  SFX.fanfare();
+  const dur = speak(['done']);
+  state.againAt = state.t + dur + 0.6;
+  events.push({ type: 'sticker', count: save.stickers.length });
+  for (let i = 0; i < 40; i++) state.sparks.push({ x: W / 2 + 100, y: H * 0.42, vx: (rng() - 0.5) * 900, vy: -200 - rng() * 600 });
+}
+function updateBear(dt) {
+  const B = state.bear, flying = state.flying.some(f => !f.done && state.t >= f.t0 - 0.3);
+  B.mouth = clamp(B.mouth + (flying ? 6 : -5) * dt, 0, 1);
+  state.blinkT -= dt; if (state.blinkT < -0.14) state.blinkT = 2 + rng() * 2.5;
+}
+function updatePlay(dt) {
+  state.t += dt;
+  for (let i = 0; i < 3; i++) { state.cardPop[i] = Math.max(0, state.cardPop[i] - dt * 4); state.shake[i] = Math.max(0, state.shake[i] - dt * 2.2); }
+  state.starPop = Math.max(0, state.starPop - dt * 2.5);
+  for (const f of state.flying) if (!f.done && state.t >= f.t0 + tune.flyTime) {
+    f.done = true; state.bear.cheekT = state.t; state.bear.happyT = state.t; SFX.munch();
+    if (f === state.flying[state.flying.length - 1]) { state.starPop = 1; SFX.star(); }
+  }
+  state.flying = state.flying.filter(f => !f.done);
+  updateBear(dt);
+  const C = state.counting; // counting aloud (fruit version, after a wrong tap)
+  if (C && state.t >= C.next) {
+    C.k++;
+    if (C.k >= C.list.length) { state.counting = null; if (C.hintAfter) speak(['hint']); }
+    else { const [j, i] = C.list[C.k]; state.bounce[j + ':' + i] = state.t; speak(['c' + (C.k + 1)]); SFX.count(); C.next = state.t + tune.countBeat; }
+  }
+  for (const t of taps) {
+    if (cornerTap(t)) return;
+    if (inside(t, replayBtn())) { SFX.tap(); if (state.phase === 'ask') speak(questionKeys(state.q)); continue; }
+    for (let i = 0; i < 3; i++) if (inside(t, cardRect(i))) choose(i);
+  }
+  for (let i = 0; i < 3; i++) if (pressed('Digit' + (i + 1))) choose(i);
+  if (state.phase === 'right' && state.t >= state.nextAt && !state.flying.length) {
+    if (state.index >= tune.questions) finishRound(); else nextQuestion(false);
+  }
+}
+
+const startBtn = () => ({ x: W / 2 + 70, y: H * 0.62, w: 260, h: 150 });
+const opChip = i => ({ x: W / 2 + (i - 1) * 260 - 110, y: 150, w: 220, h: 112 });
+const modeCard = i => ({ x: W / 2 - 440 + i * 480, y: 300, w: 400, h: Math.min(400, H - 300 - 36) });
+const resetBtn = () => ({ x: W - 256, y: 22, w: 104, h: 104 });
+const confirmBtn = i => ({ x: W / 2 - 230 + i * 260, y: H / 2 + 20, w: 200, h: 140 });
+function pickOp(op) {
+  SFX.tap(); save.op = op; persist();
+  speak([{ add: 'opAdd', sub: 'opSub', mix: 'opMix' }[op]]);
+  events.push({ type: 'op', op });
+}
+function askReset() { SFX.tap(); state.confirm = true; speak(['resetAsk']); }
+function answerReset(yes) {
+  state.confirm = false; SFX.tap();
+  if (yes) { resetProgress(); SFX.fanfare(); speak(['resetDone']); } else stopVoice();
+}
+function shade(hex) { // a darker edge for a coloured button
+  const n = parseInt(hex.slice(1), 16), f = v => Math.round(v * 0.75);
+  return '#' + [f(n >> 16), f((n >> 8) & 255), f(n & 255)].map(v => v.toString(16).padStart(2, '0')).join('');
+}
+const resultBtn = i => ({ x: 560 + i * 300, y: H - 190, w: 200, h: 140 });
+function toChoose() { scene = 'choose'; state.t = 0; state.confirm = false; speak(['choose']); }
+function pickMode(m) { SFX.tap(); state.mode = m; startRound(); speakFirst(m); }
+function speakFirst(m) { // "과일 놀이!" then the bear's first line and the first question
+  const q = state.q, keys = [m === 'fruit' ? 'fruitMode' : 'numberMode', 'hungry'].concat(questionKeys(q));
+  const dur = speak(keys);
+  if (save.rounds === 0) state.fingerT = state.t + dur + tune.fingerHintDelay;
+}
+
+const scenes = {
+  figures: {
+    update(dt) { state.t += dt; },
+    draw() {
+      ctx.drawImage(bg, 0, 0, W, H);
+      const y = H * 0.36;
+      drawBear(150, y + 120, 70, {}); text('아기 곰', 150, y + 160, 24, '#5B3A24');
+      drawBear(330, y + 120, 70, { mouth: 1, cheek: 1 }); text('냠냠 곰', 330, y + 160, 24, '#5B3A24');
+      FRUITS.forEach((k, i) => { drawFruit(k, 500 + i * 140, y + 20, 84); text(['사과', '바나나', '포도', '딸기', '오렌지'][i], 500 + i * 140, y + 90, 24, '#5B3A24'); });
+      drawSticker(170, y + 290, 60, 'apple', -0.1); text('스티커', 170, y + 375, 24, '#5B3A24');
+      drawFinger(370, y + 330, 90); text('손가락 힌트', 370, y + 375, 24, '#5B3A24');
+      drawStar(560, y + 290, 46, true); text('별', 560, y + 375, 24, '#5B3A24');
+      drawBasket(740, y + 300, 120); text('빈 바구니', 740, y + 375, 24, '#5B3A24');
+      drawOp('+', 910, y + 290, 26, '#F2766B'); drawOp('-', 1010, y + 290, 26, '#4C9CC8'); drawOp('=', 1110, y + 290, 26, '#8A6A4A');
+      text('더하기 · 빼기 · 같다', 1010, y + 375, 24, '#5B3A24');
+    },
+  },
+  title: {
+    update(dt) {
+      state.t += dt; updateBear(dt);
+      for (const t of taps) { if (cornerTap(t)) return; if (inside(t, startBtn())) { SFX.tap(); toChoose(); return; } }
+      if (pressed('Enter') || pressed('Space')) toChoose();
+    },
+    draw() {
+      ctx.drawImage(bg, 0, 0, W, H);
+      text(TITLE, W / 2, H * 0.22, 110, '#FF8A3D', 'center', '#FFFFFF');
+      drawBear(W / 2 - 300, H * 0.86, 130, { wave: state.t, happy: true });
+      const bob = Math.sin(state.t * 2.2) * 8;
+      drawFruit('apple', W / 2 + 330, H * 0.45 + bob, 100); drawFruit('banana', W / 2 + 470, H * 0.52 - bob, 100); drawFruit('grape', W / 2 + 190, H * 0.47 - bob, 90);
+      const s = startBtn(); bigButton(s, '#8FD16A', '#5FA640'); iconPlay(s.x + s.w / 2, s.y + s.h / 2, 110);
+      drawCorner();
+    },
+  },
+  choose: {
+    update(dt) {
+      state.t += dt; updateBear(dt);
+      if (state.confirm) { // "start over?" is open: only its two buttons answer
+        for (const t of taps) {
+          if (inside(t, confirmBtn(0))) { answerReset(true); return; }
+          if (inside(t, confirmBtn(1))) { answerReset(false); return; }
+        }
+        if (pressed('KeyY')) answerReset(true); else if (pressed('KeyN') || pressed('Escape')) answerReset(false);
+        return;
+      }
+      for (const t of taps) {
+        if (cornerTap(t)) return;
+        if (inside(t, resetBtn())) { askReset(); return; }
+        for (let i = 0; i < 3; i++) if (inside(t, opChip(i))) { pickOp(OPS[i]); return; }
+        if (inside(t, modeCard(0))) { pickMode('fruit'); return; }
+        if (inside(t, modeCard(1))) { pickMode('number'); return; }
+      }
+      for (let i = 0; i < 3; i++) if (pressed('Digit' + (7 + i))) pickOp(OPS[i]);
+      if (pressed('KeyR')) askReset();
+      else if (pressed('Digit1') || pressed('Enter') || pressed('Space')) pickMode('fruit');
+      else if (pressed('Digit2')) pickMode('number');
+    },
+    draw() {
+      ctx.drawImage(bg, 0, 0, W, H);
+      for (let i = 0; i < 3; i++) { // which sums: + only, − only, both
+        const R = opChip(i), on = save.op === OPS[i], lift = on ? -6 : 0, col = ['#F2766B', '#4C9CC8', '#9A6BD0'][i];
+        const B = { x: R.x, y: R.y + lift, w: R.w, h: R.h };
+        bigButton(B, on ? col : '#FFFDF5', on ? shade(col) : '#E2D3B8');
+        const cx = B.x + B.w / 2, cy = B.y + B.h / 2, c = on ? '#FFFFFF' : col;
+        if (i === 0) drawOp('+', cx, cy, 30, c);
+        else if (i === 1) drawOp('-', cx, cy, 30, c);
+        else { drawOp('+', cx - 44, cy, 24, on ? '#FFFFFF' : '#F2766B'); drawOp('-', cx + 44, cy, 24, on ? '#FFFFFF' : '#4C9CC8'); }
+        if (on) { drawStar(B.x + B.w - 14, B.y + 12, 20, true); }
+      }
+      for (let i = 0; i < 2; i++) {
+        const R = modeCard(i), bob = Math.sin(state.t * 2 + i * 1.5) * 6;
+        R.y += bob; bigButton(R, '#FFFDF5', i ? '#7FC8F0' : '#FFB547');
+        const cx = R.x + R.w / 2, cy = R.y + R.h / 2, k = Math.min(1, R.h / 400);
+        ctx.save(); ctx.translate(cx, cy); ctx.scale(k, k);
+        if (i === 0) {
+          drawBasket(0, 90, 270, 'handle');
+          drawFruit('orange', 5, -10, 84); drawFruit('apple', -70, 30, 96); drawFruit('banana', 70, 20, 100);
+          drawFruit('grape', 25, 50, 76); drawFruit('strawberry', -25, 55, 64);
+          drawBasket(0, 90, 270, 'body');
+        } else {
+          text('1', -105, -10, 150, '#F2766B', 'center', '#FFFFFF');
+          text('2', 0, 25, 150, '#FFB547', 'center', '#FFFFFF');
+          text('3', 105, -10, 150, '#4C9CC8', 'center', '#FFFFFF');
+        }
+        ctx.restore();
+      }
+      const rb = resetBtn(); bigButton(rb, '#F7A8B8', '#D9708A'); iconStart(rb.x + rb.w / 2, rb.y + rb.h / 2, 60);
+      drawCorner();
+      if (state.confirm) { // start over? sticker count, then a big check and a big cross
+        ctx.fillStyle = 'rgba(60,40,20,0.45)'; ctx.fillRect(0, 0, W, H);
+        const P = { x: W / 2 - 330, y: H / 2 - 210, w: 660, h: 420 };
+        bigButton(P, '#FFFDF5', '#F7A8B8');
+        iconStart(W / 2 - 150, P.y + 110, 110, '#D9708A');
+        drawSticker(W / 2 + 60, P.y + 110, 56, 'apple', -0.15);
+        line([W / 2 + 10, P.y + 60, W / 2 + 110, P.y + 160], 12, '#E8503A'); // stickers go away
+        text(`${save.stickers.length}`, W / 2 + 190, P.y + 112, 72, '#5B3A24');
+        const Y = confirmBtn(0), N = confirmBtn(1);
+        bigButton(Y, '#8FD16A', '#5FA640'); iconCheck(Y.x + Y.w / 2, Y.y + Y.h / 2, 80);
+        bigButton(N, '#F2766B', '#C94F45'); iconCross(N.x + N.w / 2, N.y + N.h / 2, 70);
+      }
+    },
+  },
+  play: {
+    update(dt) { updatePlay(dt); },
+    draw() { drawPlay(); },
+  },
+  results: {
+    update(dt) {
+      state.t += dt; updateBear(dt);
+      for (const s of state.sparks) { s.vy += 900 * dt; s.x += s.vx * dt; s.y += s.vy * dt; }
+      if (state.againAt && state.t >= state.againAt) { state.againAt = 0; if (!state.rewardFull) speak([save.stickers.length === 12 ? 'allDone' : 'again']); }
+      for (const t of taps) {
+        if (cornerTap(t)) return;
+        if (inside(t, resultBtn(0))) { replay(); return; }
+        if (inside(t, resultBtn(1))) { SFX.tap(); toChoose(); return; }
+      }
+      if (pressed('Enter') || pressed('Space')) replay();
+    },
+    draw() {
+      ctx.drawImage(bg, 0, 0, W, H);
+      const b = bearSpot();
+      drawBear(b.x + 10, b.base + 40, b.s, { happy: true, cheek: 1, wave: state.t });
+      const bx = 380, by = 150, bw = 820, bh = H - 150 - 230; // the sticker board
+      rr(bx, by + 8, bw, bh, 30); ctx.fillStyle = 'rgba(160,110,60,0.25)'; ctx.fill();
+      rr(bx, by, bw, bh, 30); ctx.fillStyle = '#FFFDF5'; ctx.fill(); ctx.lineWidth = 6; ctx.strokeStyle = '#FFB547'; ctx.stroke();
+      const shown = save.stickers.slice(-12), cols = 6, rows = 2, cw = bw / cols, ch = bh / rows;
+      for (let i = 0; i < 12; i++) {
+        const cx = bx + cw * (i % cols + 0.5), cy = by + ch * (Math.floor(i / cols) + 0.5), r = Math.min(cw, ch) * 0.36;
+        if (i < shown.length) {
+          const newest = i === shown.length - 1, age = state.t - state.sticker.t;
+          const k = newest ? clamp(age * 3, 0, 1) : 1, wob = newest ? Math.sin(age * 10) * 0.15 * Math.max(0, 1 - age) : 0;
+          if (k > 0) drawSticker(cx, cy, r * (newest ? 1 + 0.5 * (1 - k) : 1), shown[i], (i % 3 - 1) * 0.12 + wob);
+        } else { ctx.beginPath(); ctx.arc(cx, cy, r * 0.8, 0, Math.PI * 2); ctx.setLineDash([10, 10]); ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(200,160,110,0.5)'; ctx.stroke(); ctx.setLineDash([]); }
+      }
+      for (const s of state.sparks) if (s.y < H) drawStar(s.x, s.y, 12, true);
+      const R0 = resultBtn(0), R1 = resultBtn(1);
+      bigButton(R0, '#8FD16A', '#5FA640'); iconReplay(R0.x + R0.w / 2, R0.y + R0.h / 2, 90);
+      bigButton(R1, '#7FC8F0', '#4C9CC8'); iconSwap(R1.x + R1.w / 2, R1.y + R1.h / 2, 100);
+      drawCorner();
+    },
+  },
+};
+function replay() { SFX.tap(); const m = state.mode; startRound(); state.mode = m; speakFirst(m); }
+
+// ---- Drawing the play screen -------------------------------------------------------------
+function drawPlay() {
+  ctx.drawImage(bg, 0, 0, W, H);
+  const q = state.q, fruitMode = state.mode === 'fruit', B = bearSpot(), bs = state.bear;
+  const n = tune.questions, sw = Math.min(62, 640 / n); // stars along the top
+  for (let i = 0; i < n; i++) drawStar(W / 2 + (i - (n - 1) / 2) * sw, 74, sw * 0.4, i < state.score, i === state.score - 1 ? state.starPop : 0);
+  const chewing = state.t - bs.cheekT < 0.9; // the bear and the stump
+  drawBear(B.x, B.base, B.s, { mouth: bs.mouth, chew: chewing ? state.t : 0, cheek: chewing ? 1 : 0, happy: state.t - bs.happyT < 1.4, blink: state.blinkT < 0 });
+  drawStump(B.x, B.base - 40, 300);
+  const rb = replayBtn(); // hear-the-question-again bubble above the bear
+  bigButton(rb, '#FFFFFF', '#9BC9E3'); iconSpeaker(rb.x + rb.w / 2, rb.y + rb.h / 2, 60, false, '#4C9CC8');
+  const b = boardRect(); // the board
+  rr(b.x, b.y + 10, b.w, b.h, 34); ctx.fillStyle = 'rgba(160,110,60,0.22)'; ctx.fill();
+  rr(b.x, b.y, b.w, b.h, 34); ctx.fillStyle = '#FFFBEF'; ctx.fill(); ctx.lineWidth = 6; ctx.strokeStyle = '#F0C98A'; ctx.stroke();
+  const hid = hiddenSlot(q);
+  for (const j of [0, 2, 4]) {
+    const nb = numBox(j), v = slotValue(q, j), isQ = j === hid;
+    if (isQ && !q.solved) {
+      const pulse = 1 + Math.sin(state.t * 4) * 0.04;
+      ctx.save(); ctx.translate(nb.x + nb.w / 2, nb.y + nb.h / 2); ctx.scale(pulse, pulse);
+      rr(-nb.w / 2, -nb.h / 2, nb.w, nb.h, 24); ctx.fillStyle = '#FFF1D6'; ctx.fill();
+      ctx.setLineDash([16, 12]); ctx.lineWidth = 6; ctx.strokeStyle = '#FF9B2E'; ctx.stroke(); ctx.setLineDash([]);
+      text('?', 0, 4, nb.h * 0.72, '#D2581A');
+      ctx.restore();
+      if (fruitMode) { const top = nb.y + nb.h + 12, mid = (top + b.y + b.h - 14) / 2; drawBasket(slotX(j), mid, Math.min(120, (b.y + b.h - top) * 1.3)); }
+    } else {
+      const pop = isQ ? clamp((state.t - state.revealT) * 4, 0, 1) : 1;
+      const k = isQ ? 1 + 0.25 * Math.sin(pop * Math.PI) : 1;
+      ctx.save(); ctx.translate(nb.x + nb.w / 2, nb.y + nb.h / 2); ctx.scale(k, k);
+      rr(-nb.w / 2, -nb.h / 2 + 6, nb.w, nb.h, 24); ctx.fillStyle = isQ ? '#E6A93A' : '#E2D3B8'; ctx.fill();
+      rr(-nb.w / 2, -nb.h / 2, nb.w, nb.h, 24); ctx.fillStyle = isQ ? '#FFE07A' : '#FFFFFF'; ctx.fill();
+      ctx.lineWidth = 5; ctx.strokeStyle = isQ ? '#E6A93A' : '#E2D3B8'; ctx.stroke();
+      text(String(v), 0, 4, nb.h * 0.7, '#5B3A24');
+      ctx.restore();
+      if (fruitMode) drawSlotFruits(q, j, isQ ? pop : 1);
+    }
+  }
+  const nb0 = numBox(0), opY = nb0.y + nb0.h / 2;
+  drawOp(q.op, slotX(1), opY, 26, q.op === '+' ? '#F2766B' : '#4C9CC8');
+  drawOp('=', slotX(3), opY, 26, '#8A6A4A');
+  const glow = q.misses >= tune.hintAfterMisses && !q.solved; // answer cards
+  for (let i = 0; i < 3; i++) {
+    const R = cardRect(i), v = q.cards[i], isAns = v === q.answer;
+    const sh = Math.sin(state.shake[i] * 30) * 14 * state.shake[i];
+    const k = 1 + 0.08 * Math.sin(state.cardPop[i] * Math.PI);
+    ctx.save(); ctx.translate(R.x + R.w / 2 + sh, R.y + R.h / 2); ctx.scale(k, k);
+    if (glow && isAns) {
+      const g = 0.5 + 0.5 * Math.sin(state.t * 6);
+      rr(-R.w / 2 - 16, -R.h / 2 - 16, R.w + 32, R.h + 32, 40); ctx.fillStyle = `rgba(255,214,64,${0.35 + 0.4 * g})`; ctx.fill();
+    }
+    ctx.globalAlpha = q.wrong[i] ? 0.35 : (q.solved && !isAns ? 0.5 : 1);
+    rr(-R.w / 2, -R.h / 2 + 9, R.w, R.h, 30); ctx.fillStyle = '#D98A1E'; ctx.fill();
+    rr(-R.w / 2, -R.h / 2, R.w, R.h, 30); ctx.fillStyle = q.solved && isAns ? '#FFE07A' : '#FFF6E3'; ctx.fill();
+    ctx.lineWidth = 7; ctx.strokeStyle = '#FF9B2E'; ctx.stroke();
+    text(String(v), 0, 6, 112, '#5B3A24');
+    ctx.restore(); ctx.globalAlpha = 1;
+  }
+  // the finger hint (first question of the first round): sweeps across the cards once
+  if (state.fingerT > 0 && state.t >= state.fingerT && state.t < state.fingerT + 2.4 && state.phase === 'ask') {
+    const u = (state.t - state.fingerT) / 2.4, c0 = cardRect(0), c2 = cardRect(2);
+    const x = c0.x + c0.w / 2 + (c2.x - c0.x) * u, y = c0.y + c0.h * 0.55 - Math.abs(Math.sin(u * Math.PI * 3)) * 26;
+    drawFinger(x + 30, y + 90, 90);
+  }
+  for (const f of state.flying) { // fruit in flight
+    const u = (state.t - f.t0) / tune.flyTime;
+    if (u < 0 || u > 1) continue;
+    const e = u * u * (3 - 2 * u), x = f.x0 + (f.x1 - f.x0) * e, y = f.y0 + (f.y1 - f.y0) * e - Math.sin(u * Math.PI) * 170;
+    drawFruit(f.kind, x, y, f.s * (1 - 0.45 * u));
+  }
+  drawCorner();
+}
+function drawSlotFruits(q, j, appear) {
+  const v = slotValue(q, j), spots = fruitSpots(j, v), C = state.counting;
+  for (let i = 0; i < spots.length; i++) {
+    const p = spots[i];
+    let alpha = 1;
+    if (!q.blank && q.op === '-' && j === 0 && i >= q.c) alpha = 0.35; // the fruits being taken away
+    if (C && q.blank && q.op === '+' && j === 4 && i < q.a) alpha = 0.4; // dim the ones already there while counting the new ones
+    const bt = state.bounce[j + ':' + i], age = bt === undefined ? 9 : state.t - bt;
+    const lift = age < 0.4 ? Math.sin(age / 0.4 * Math.PI) * 22 : 0, grow = age < 0.4 ? 1 + 0.3 * Math.sin(age / 0.4 * Math.PI) : 1;
+    const a = clamp(appear * spots.length - i, 0, 1);
+    if (a <= 0) continue;
+    drawFruit(q.fruit, p.x, p.y - lift, p.s * grow * (0.5 + 0.5 * a), alpha);
+    if (bt !== undefined && age < 1.2) { // the count's number floats above the fruit
+      const k = C ? C.list.findIndex(([jj, ii]) => jj === j && ii === i) : -1;
+      if (k >= 0) text(String(k + 1), p.x, p.y - p.s * 0.95 - lift, 28, '#FF6B2E', 'center', '#FFFFFF');
+    }
+  }
+}
+
+// ---- Loop: fixed step, frame time clamped ---------------------------------------------
+function step() {
+  if (pressed('KeyM')) { setMuted(!muted); hit.delete('KeyM'); }
+  scenes[scene].update(STEP); hit.clear(); taps.length = 0;
+}
+let last, acc = 0, ALPHA = 1; // ALPHA: how far the frame is between the last two steps
+function tick() {
+  const now = clock.now();
+  acc += Math.min(now - last, 0.25); last = now; // a stall never fast-forwards the game
+  while (acc >= STEP) { step(); acc -= STEP; }
+  ALPHA = acc / STEP;
+  drawFrame();
+}
+function drawFrame() { scenes[scene].draw(); }
+function frame() { tick(); requestAnimationFrame(frame); }
+// A headless browser on a time budget runs timers but almost no animation frames: a timer
+// ticks when no frame has come for 100 ms on a visible page; a hidden tab stays paused.
+function timer() { if (document.visibilityState === 'visible' && clock.now() - last > 0.1) tick(); }
+
+// ---- What a check can read and drive (?manual=1 stops the loop; players never see it) ----
+window.game = {
+  get scene() { return scene; },
+  get state() { return state; },
+  press(code) { hit.add(code); },
+  hold(code, on) { on ? down.add(code) : down.delete(code); },
+  tap(x, y) { taps.push({ x, y }); },
+  get events() { return events; }, // the loop steps; a check empties it
+  step(n = 1, draw = true, alpha = 1) {
+    for (let i = 0; i < n; i++) step();
+    if (draw) { ALPHA = alpha; drawFrame(); }
+  },
+};
+
+addEventListener('resize', fit); fit();
+reset();
+scene = params.get('scene') || 'title';
+if (scene === 'results') { save.stickers = FRUITS.slice(0, 4); state.sticker = { kind: 'strawberry', t: -2 }; } // ?scene=results: the sticker board, for looking at it
+if (scene === 'play') { state.index = Number(params.get('q')) || 0; nextQuestion(true); } // ?q=7: open on question 8 (for looking at later questions)
+last = clock.now();
+if (params.get('manual') === '1') drawFrame();
+else { requestAnimationFrame(frame); setInterval(timer, 50); }
+</script>
+<script>
+// Full screen: the first tap on this page hides the browser bars (from the home screen it is full already).
+// pointerup, not pointerdown: a touch counts as a user gesture only when it ends.
+(function () {
+  var d = document, el = d.documentElement, req = el.requestFullscreen || el.webkitRequestFullscreen;
+  if (!req || matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches || navigator.standalone) return;
+  d.addEventListener('pointerup', function () {
+    if (d.fullscreenElement || d.webkitFullscreenElement) return;
+    try { var p = req.call(el, { navigationUI: 'hide' }); if (p && p.catch) p.catch(function () {}); } catch (e) { /* not allowed here: stay as is */ }
+  }, { once: true, capture: true });
+})();
+</script>
+</body>
+</html>

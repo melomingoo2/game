@@ -1,0 +1,1450 @@
+<!doctype html>
+<!-- PROTOTYPE - NOT FOR PRODUCTION -->
+<!-- Question: 만 6세가 종이에 그린 그림이 화면 속에서 살아 움직이는 걸 보려고 또 그리고 또 찍는가? -->
+<!-- Date: 2026-12-12 -->
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#DFF4FF">
+<meta name="title-en" content="My Drawing Comes Alive">
+<title>종이 그림이 살아나요</title>
+<style>
+  html, body {
+    margin: 0; height: 100%; background: #DFF4FF; overflow: hidden;
+    touch-action: none; user-select: none; -webkit-user-select: none;
+    -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
+    overscroll-behavior: none;
+  }
+  #wrap {
+    position: fixed;
+    top: env(safe-area-inset-top, 0px); bottom: env(safe-area-inset-bottom, 0px);
+    left: env(safe-area-inset-left, 0px); right: env(safe-area-inset-right, 0px);
+    display: flex; align-items: center; justify-content: center;
+  }
+  canvas { display: block; touch-action: none; }
+  #photo { position: fixed; left: -9999px; top: 0; width: 1px; height: 1px; opacity: 0; }
+  #rotate {
+    display: none; position: fixed; inset: 0; z-index: 10; background: #DFF4FF;
+    flex-direction: column; align-items: center; justify-content: center; gap: 24px;
+    font: bold 40px "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif; color: #3B3F5C;
+  }
+  @media (orientation: portrait) { #rotate { display: flex; } }
+  @media (orientation: portrait) and (max-width: 540px) { #rotate { font-size: 28px; } #rotate svg { width: 160px; height: 130px; } }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="game"></canvas></div>
+<!-- The camera: the tablet's own camera app opens from this; the photo never leaves the device. -->
+<input id="photo" type="file" accept="image/*" capture="environment">
+<div id="rotate">
+  <svg width="220" height="180" viewBox="0 0 220 180" aria-hidden="true">
+    <rect x="70" y="10" width="80" height="140" rx="14" fill="#fff" stroke="#3B3F5C" stroke-width="6" opacity="0.45"/>
+    <rect x="40" y="60" width="140" height="80" rx="14" fill="#6CC56B" stroke="#3B3F5C" stroke-width="6"/>
+    <path d="M160 30 q40 10 36 50" fill="none" stroke="#3B3F5C" stroke-width="6" stroke-linecap="round"/>
+    <path d="M184 70 l12 12 l10 -16" fill="none" stroke="#3B3F5C" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+  <div>가로로 돌려 주세요</div>
+</div>
+<script>
+// Language for the whole six-year service: picked on the hub and kept in localStorage
+// ('six-year.lang'); ?lang=ko or ?lang=en in the address picks it too, and is kept.
+window.LANG = (function () {
+  var q = new URLSearchParams(location.search).get('lang'), l = null;
+  try { if (q === 'ko' || q === 'en') localStorage.setItem('six-year.lang', q); l = localStorage.getItem('six-year.lang'); } catch (e) { l = q; }
+  return l === 'en' ? 'en' : 'ko';
+})();
+document.documentElement.lang = window.LANG;
+</script>
+<script src="config.js"></script>
+<script src="reward.js"></script>
+<script>document.write('<script src="' + (window.LANG === 'en' ? 'voice.en.js' : 'voice.js') + '"><\/script>');</script>
+<script>
+'use strict';
+// 종이 그림이 살아나요 (My Drawing Comes Alive): a ~6-year-old draws on real paper with crayons and
+// takes a photo with the tablet's camera. The white paper is cut away on the device and the drawing
+// becomes a sticker; pick swim, walk or fly and it lives in the pond, the meadow or the sky. Tap a
+// friend and it jumps, tap an empty spot and friends come, press music and everyone dances. Every
+// three friends earn a sticker; each friend also goes to the art shelf (나만의 미술관).
+const LANG = window.LANG; // 'ko' or 'en'
+if (LANG === 'en') document.querySelector('#rotate div').textContent = 'Please turn sideways';
+
+// ---- Built to be checked ----------------------------------------------------------------
+const params = new URLSearchParams(location.search);
+const tune = new Proxy({}, { get: (_, k) => CONFIG[k].value }); // live: tune.swimSpeed is CONFIG.swimSpeed.value
+const STEP = 1 / 60;            // simulation step in seconds; motion is per second, never per frame
+let W = 1280, H = 720;          // logical size: W fixed, H follows the screen (720 at 16:9, 800 at 16:10, 960 at 4:3)
+const FONT = '"Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif';
+const HUB_URL = '../index.html'; // the hub page: six-year/index.html, one folder up from six-year/<name>/
+const SAVE_KEY = 'paper-alive.v1';
+const GAME_ID = 'paper-alive'; // this game's name for the shared sticker-board reward (reward.js)
+const clock = window.GAME_CLOCK || { now: () => performance.now() / 1000 }; // a check may inject one
+const CHECKED = !!(window.GAME_CLOCK || navigator.webdriver); // a check: fresh save so runs repeat
+let seed;
+function rng() { // mulberry32; every gameplay random call reads this, never Math.random
+  seed = (seed + 0x6D2B79F5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), seed | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+/** A separate seeded generator, so the sample drawings look the same every time. */
+function makeRng(s) {
+  return () => { s = (s + 0x6D2B79F5) | 0; let t = Math.imul(s ^ (s >>> 15), s | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const ease = k => k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+const lerp = (a, b, k) => a + (b - a) * k;
+const events = []; // window.game.events: anything the game wants a run to see
+const S = Math.sin;
+const SAMPLES = window.SAMPLES, MOTIONS = window.MOTIONS;
+const mk = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+
+// ---- Screen ---------------------------------------------------------------------------
+const wrap = document.getElementById('wrap');
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+let G = ctx; // the context the drawing helpers use: ctx, or a layer's while it is made
+let bg = null, bgR = 1; // the world's still background, drawn once per size, and its pixel ratio
+function fit() { // fills the safe area at 4:3, 16:10 or 16:9
+  const aw = wrap.clientWidth || innerWidth, ah = wrap.clientHeight || innerHeight;
+  H = Math.round(Math.min(960, Math.max(720, W * ah / aw)));
+  const k = Math.min(aw / W, ah / H);
+  const r = Math.min(k * (devicePixelRatio || 1), 2.5);
+  canvas.width = Math.round(W * r); canvas.height = Math.round(H * r);
+  canvas.style.width = Math.round(W * k) + 'px'; canvas.style.height = Math.round(H * k) + 'px';
+  ctx.setTransform(r, 0, 0, r, 0, 0); ctx.imageSmoothingEnabled = true;
+  const c = mk(canvas.width, canvas.height);
+  const g = c.getContext('2d'); g.setTransform(r, 0, 0, r, 0, 0); G = g; drawWorldBack(); G = ctx; bg = c; bgR = r;
+  if (state) for (const f of state.friends) keepInZone(f);
+}
+const OUT = '#3B3F5C'; // outline colour of every drawn figure
+function text(s, x, y, size, c, align = 'center', outline = null) {
+  G.font = `bold ${size}px ${FONT}`; G.textAlign = align; G.textBaseline = 'middle';
+  if (outline) { G.lineJoin = 'round'; G.lineWidth = size * 0.2; G.strokeStyle = outline; G.strokeText(s, x, y); }
+  G.fillStyle = c; G.fillText(s, x, y);
+}
+function rr(x, y, w, h, r) { // rounded rect path (no ctx.roundRect: older iPads)
+  r = Math.min(r, w / 2, h / 2);
+  G.beginPath(); G.moveTo(x + r, y);
+  G.arcTo(x + w, y, x + w, y + h, r); G.arcTo(x + w, y + h, x, y + h, r);
+  G.arcTo(x, y + h, x, y, r); G.arcTo(x, y, x + w, y, r); G.closePath();
+}
+function fillStroke(col, lw = 0, stroke = OUT) {
+  if (col) { G.fillStyle = col; G.fill(); }
+  if (lw) { G.lineWidth = lw; G.strokeStyle = stroke; G.lineJoin = 'round'; G.stroke(); }
+}
+function ell(x, y, rx, ry, col, rot = 0, lw = 0, stroke = OUT) { G.beginPath(); G.ellipse(x, y, Math.abs(rx), Math.abs(ry), rot, 0, Math.PI * 2); fillStroke(col, lw, stroke); }
+function poly(pts, col, lw = 0, stroke = OUT) {
+  G.beginPath(); G.moveTo(pts[0], pts[1]);
+  for (let i = 2; i < pts.length; i += 2) G.lineTo(pts[i], pts[i + 1]);
+  G.closePath(); fillStroke(col, lw, stroke);
+}
+function line(pts, lw, col) {
+  G.beginPath(); G.moveTo(pts[0], pts[1]);
+  for (let i = 2; i < pts.length; i += 2) G.lineTo(pts[i], pts[i + 1]);
+  G.lineWidth = lw; G.strokeStyle = col; G.lineCap = 'round'; G.lineJoin = 'round'; G.stroke();
+}
+function starPath(x, y, R, r, rot = 0, n = 5) {
+  G.beginPath();
+  for (let i = 0; i < n * 2; i++) {
+    const a = rot - Math.PI / 2 + i * Math.PI / n, d = i % 2 ? r : R;
+    G.lineTo(x + Math.cos(a) * d, y + Math.sin(a) * d);
+  }
+  G.closePath();
+}
+function heartPath(x, y, s) {
+  G.beginPath(); G.moveTo(x, y + s * 0.35);
+  G.bezierCurveTo(x - s * 0.9, y - s * 0.2, x - s * 0.45, y - s * 0.85, x, y - s * 0.38);
+  G.bezierCurveTo(x + s * 0.45, y - s * 0.85, x + s * 0.9, y - s * 0.2, x, y + s * 0.35); G.closePath();
+}
+function shade(hex, f = 0.75) { const n = parseInt(hex.slice(1), 16); return '#' + [n >> 16, (n >> 8) & 255, n & 255].map(v => Math.round(v * f).toString(16).padStart(2, '0')).join(''); }
+function rrp(x, y, w, h, r, col, lw = 6) { rr(x, y, w, h, r); fillStroke(col, lw); }
+function shadowRR(x, y, w, h, r, a = 0.14) { rr(x + 4, y + 8, w, h, r); G.fillStyle = `rgba(40,40,80,${a})`; G.fill(); }
+
+// ---- Layout (logical px) ----------------------------------------------------------------
+const homeBtn = () => ({ x: 24, y: 22, w: 104, h: 104 });
+const muteBtn = () => ({ x: W - 128, y: 22, w: 104, h: 104 });
+const musicBtn = () => ({ x: W - 256, y: 22, w: 104, h: 104 });
+const resetBtn = () => ({ x: W - 256, y: 22, w: 104, h: 104 });
+const inside = (t, R) => t.x >= R.x && t.x <= R.x + R.w && t.y >= R.y && t.y <= R.y + R.h;
+const camBtn = () => ({ x: 24, y: H - 178, w: 220, h: 154 });
+const sampleBtn = () => ({ x: 262, y: H - 160, w: 150, h: 136 });
+const motionBtn = i => ({ x: W / 2 - 360 + i * 275, y: H - 204, w: 245, h: 176 });
+const oopsBtn = i => ({ x: W / 2 - 230 + i * 260, y: H - 188, w: 200, h: 156 });
+const resultBtn = i => ({ x: W / 2 - 230 + i * 260, y: H - 162, w: 200, h: 136 });
+const startBtn = () => ({ x: 948 - 150, y: Math.max(400, H * 0.56), w: 300, h: 150 });
+const confirmBtn = i => ({ x: W / 2 - 230 + i * 260, y: H / 2 + 20, w: 200, h: 140 });
+const horizon = () => Math.round(H * 0.5);
+const pondRect = () => ({ x: 720, y: horizon() + 46, w: W - 750, h: H - horizon() - 70 });
+/** Where each kind of friend may be: its centre (swim, fly) or its feet (walk). */
+function zone(m) {
+  const P = pondRect(), hz = horizon();
+  if (m === 'swim') return { x0: P.x + 100, x1: P.x + P.w - 100, y0: P.y + 70, y1: P.y + P.h - 60 };
+  if (m === 'fly') return { x0: 110, x1: W - 110, y0: 200, y1: hz - 60 };
+  return { x0: 90, x1: P.x - 70, y0: hz + 110, y1: H - 26 };
+}
+
+// ---- The world's background: sky, sun, clouds, hills, meadow and pond -------------------
+function cloud(x, y, s) {
+  G.fillStyle = 'rgba(255,255,255,0.95)';
+  for (const [dx, dy, r] of [[-50, 8, 34], [-14, -14, 44], [30, -4, 38], [62, 12, 28], [0, 16, 36]]) { G.beginPath(); G.arc(x + dx * s, y + dy * s, r * s, 0, Math.PI * 2); G.fill(); }
+}
+function drawWorldBack() {
+  const hz = horizon();
+  let g = G.createLinearGradient(0, 0, 0, hz); g.addColorStop(0, '#8FD3FF'); g.addColorStop(1, '#E3F6FF');
+  G.fillStyle = g; G.fillRect(0, 0, W, hz + 2);
+  // the sun
+  G.save(); G.translate(560, 92);
+  for (let i = 0; i < 12; i++) { G.rotate(Math.PI / 6); line([0, 66, 0, 88], 9, '#FFD23F'); }
+  G.restore(); ell(560, 92, 54, 54, '#FFE066', 0, 6, '#F5B800'); ell(545, 84, 6, 7, OUT); ell(575, 84, 6, 7, OUT);
+  G.beginPath(); G.arc(560, 98, 16, 0.3, Math.PI - 0.3); G.lineWidth = 5; G.strokeStyle = OUT; G.lineCap = 'round'; G.stroke();
+  cloud(250, 150, 1.1); cloud(870, 170, 0.9); cloud(1120, 260, 0.7); cloud(130, 300, 0.6);
+  // far hills
+  for (const [x, r, c] of [[150, 260, '#BFE6A3'], [520, 320, '#B2DE93'], [980, 300, '#BFE6A3'], [1280, 240, '#B2DE93']]) { G.beginPath(); G.ellipse(x, hz + 30, r, 120, 0, Math.PI, 0); G.fillStyle = c; G.fill(); }
+  // the meadow
+  g = G.createLinearGradient(0, hz, 0, H); g.addColorStop(0, '#A8DC7E'); g.addColorStop(1, '#86C85E');
+  G.fillStyle = g; G.fillRect(0, hz, W, H - hz);
+  const R = makeRng(7);
+  for (let i = 0; i < 46; i++) { // grass tufts
+    const x = 30 + R() * (W - 60), y = hz + 30 + R() * (H - hz - 40), s = 0.7 + R() * 0.6;
+    line([x - 8 * s, y, x - 12 * s, y - 16 * s], 4, '#6DB24A'); line([x, y, x, y - 20 * s], 4, '#6DB24A'); line([x + 8 * s, y, x + 12 * s, y - 15 * s], 4, '#6DB24A');
+  }
+  for (let i = 0; i < 16; i++) { // little flowers
+    const x = 40 + R() * 620, y = hz + 50 + R() * (H - hz - 70), c = ['#FF8FB8', '#FFFFFF', '#FFD23F', '#B48CF0'][i % 4];
+    for (let k = 0; k < 5; k++) { const a = k * Math.PI * 0.4; ell(x + Math.cos(a) * 7, y + Math.sin(a) * 7, 6, 6, c, 0, 2); }
+    ell(x, y, 5, 5, '#F7994A');
+  }
+  // the pond: a sandy rim, water, lily pads and reeds
+  const P = pondRect(), cx = P.x + P.w / 2, cy = P.y + P.h / 2;
+  G.beginPath(); G.ellipse(cx, cy, P.w / 2 + 16, P.h / 2 + 14, 0, 0, Math.PI * 2); G.fillStyle = '#F1E2B0'; G.fill();
+  G.beginPath(); G.ellipse(cx, cy, P.w / 2, P.h / 2, 0, 0, Math.PI * 2);
+  g = G.createLinearGradient(0, P.y, 0, P.y + P.h); g.addColorStop(0, '#86D8FA'); g.addColorStop(1, '#3E9FDC');
+  G.fillStyle = g; G.fill(); G.lineWidth = 6; G.strokeStyle = '#5BAFD8'; G.stroke();
+  for (const [kx, ky, r] of [[0.12, 0.3, 30], [0.86, 0.7, 26], [0.2, 0.78, 22]]) {
+    const x = P.x + P.w * kx, y = P.y + P.h * ky;
+    G.beginPath(); G.moveTo(x, y); G.arc(x, y, r, 0.4, Math.PI * 2 - 0.1); G.closePath(); fillStroke('#5DBB63', 4, '#3E8E3D');
+  }
+  for (const [kx, h] of [[0.03, 120], [0.07, 90], [0.97, 110]]) {
+    const x = P.x + P.w * kx, y = cy + 30;
+    line([x, y, x + 4, y - h], 6, '#4E9A3C'); rrp(x - 5, y - h - 10, 18, 44, 9, '#9B6A3E', 3);
+  }
+}
+/** The moving bits over the background: water shine. */
+function drawWorldLive(t) {
+  const P = pondRect(), cx = P.x + P.w / 2, cy = P.y + P.h / 2;
+  G.save(); G.beginPath(); G.ellipse(cx, cy, P.w / 2 - 4, P.h / 2 - 4, 0, 0, Math.PI * 2); G.clip();
+  G.globalAlpha = 0.5; G.strokeStyle = '#FFFFFF'; G.lineWidth = 4; G.lineCap = 'round';
+  for (let i = 0; i < 6; i++) { const x = P.x + P.w * (0.15 + 0.14 * i) + S(t * 0.6 + i) * 20, y = P.y + P.h * (0.2 + (i * 0.37) % 0.7); G.beginPath(); G.moveTo(x - 26, y); G.quadraticCurveTo(x, y - 8, x + 26, y); G.stroke(); }
+  G.restore(); G.globalAlpha = 1;
+}
+
+// ---- Buttons and icons --------------------------------------------------------------------
+function bigButton(R, col) {
+  const dark = shade(col);
+  rr(R.x, R.y + 8, R.w, R.h, Math.min(R.w, R.h) / 2.6); G.fillStyle = dark; G.fill();
+  rr(R.x, R.y, R.w, R.h, Math.min(R.w, R.h) / 2.6); G.fillStyle = col; G.fill();
+  G.lineWidth = 5; G.strokeStyle = dark; G.stroke();
+}
+function pulseAt(R, k) { G.translate(R.x + R.w / 2, R.y + R.h / 2); G.scale(k, k); G.translate(-R.x - R.w / 2, -R.y - R.h / 2); }
+function iconHouse(cx, cy, s) {
+  poly([cx - s * 0.5, cy - s * 0.02, cx, cy - s * 0.48, cx + s * 0.5, cy - s * 0.02], '#fff');
+  rr(cx - s * 0.34, cy - s * 0.08, s * 0.68, s * 0.5, 4); G.fillStyle = '#fff'; G.fill();
+  rr(cx - s * 0.1, cy + s * 0.12, s * 0.2, s * 0.3, 3); G.fillStyle = '#E89A2E'; G.fill();
+}
+function iconSpeaker(cx, cy, s, off) {
+  poly([cx - s * 0.42, cy - s * 0.14, cx - s * 0.2, cy - s * 0.14, cx + s * 0.06, cy - s * 0.38,
+        cx + s * 0.06, cy + s * 0.38, cx - s * 0.2, cy + s * 0.14, cx - s * 0.42, cy + s * 0.14], '#fff');
+  if (off) { line([cx + s * 0.18, cy - s * 0.18, cx + s * 0.44, cy + s * 0.18], 7, '#fff'); line([cx + s * 0.44, cy - s * 0.18, cx + s * 0.18, cy + s * 0.18], 7, '#fff'); }
+  else for (const k of [0.22, 0.38]) { G.beginPath(); G.arc(cx + s * 0.04, cy, s * k, -0.9, 0.9); G.lineWidth = 6; G.strokeStyle = '#fff'; G.lineCap = 'round'; G.stroke(); }
+}
+function iconPlay(cx, cy, s) { poly([cx - s * 0.3, cy - s * 0.4, cx + s * 0.42, cy, cx - s * 0.3, cy + s * 0.4], '#fff'); }
+function iconStart(cx, cy, s) { // |◀◀ "back to the very start"
+  rr(cx - s * 0.46, cy - s * 0.36, s * 0.14, s * 0.72, s * 0.05); G.fillStyle = '#fff'; G.fill();
+  poly([cx - s * 0.3, cy, cx + s * 0.06, cy - s * 0.36, cx + s * 0.06, cy + s * 0.36], '#fff');
+  poly([cx + s * 0.04, cy, cx + s * 0.42, cy - s * 0.36, cx + s * 0.42, cy + s * 0.36], '#fff');
+}
+function iconCheck(cx, cy, s) { line([cx - s * 0.38, cy, cx - s * 0.1, cy + s * 0.3, cx + s * 0.42, cy - s * 0.32], s * 0.18, '#fff'); }
+function iconCross(cx, cy, s) { line([cx - s * 0.34, cy - s * 0.34, cx + s * 0.34, cy + s * 0.34], s * 0.18, '#fff'); line([cx + s * 0.34, cy - s * 0.34, cx - s * 0.34, cy + s * 0.34], s * 0.18, '#fff'); }
+/** A camera: body, lens and flash. */
+function iconCamera(cx, cy, s) {
+  rrp(cx - s * 0.18, cy - s * 0.36, s * 0.36, s * 0.16, s * 0.05, '#E9EEF5', 4);
+  rrp(cx - s * 0.48, cy - s * 0.26, s * 0.96, s * 0.62, s * 0.12, '#FFFFFF', 5);
+  ell(cx, cy + s * 0.05, s * 0.22, s * 0.22, '#5B6A8A', 0, 5); ell(cx, cy + s * 0.05, s * 0.12, s * 0.12, '#8FD3FF', 0, 3);
+  ell(cx - s * 0.04, cy + s * 0.01, s * 0.04, s * 0.04, '#FFFFFF');
+  ell(cx + s * 0.34, cy - s * 0.14, s * 0.06, s * 0.05, '#FFD23F', 0, 3);
+}
+/** A sheet of paper with a crayon fish on it and a crayon beside it: the sample drawings. */
+function iconSample(cx, cy, s) {
+  G.save(); G.translate(cx - s * 0.06, cy); G.rotate(-0.12);
+  rrp(-s * 0.32, -s * 0.36, s * 0.64, s * 0.72, s * 0.06, '#FFFDF5', 4);
+  ell(s * 0.02, -s * 0.02, s * 0.16, s * 0.1, '#F28C28', 0, 3); poly([-s * 0.13, -s * 0.02, -s * 0.24, -s * 0.12, -s * 0.24, s * 0.08], '#F25C54', 3);
+  ell(s * 0.09, -s * 0.04, s * 0.025, s * 0.025, OUT);
+  G.restore();
+  G.save(); G.translate(cx + s * 0.32, cy + s * 0.12); G.rotate(0.6);
+  rrp(-s * 0.06, -s * 0.3, s * 0.12, s * 0.5, s * 0.03, '#4AA3F0', 3); poly([-s * 0.06, -s * 0.3, s * 0.06, -s * 0.3, 0, -s * 0.42], '#FFE0B0', 3);
+  G.restore();
+}
+function iconNote(cx, cy, s, col = '#fff') { // a pair of joined eighth notes
+  ell(cx - s * 0.24, cy + s * 0.26, s * 0.14, s * 0.11, col, -0.4); ell(cx + s * 0.22, cy + s * 0.18, s * 0.14, s * 0.11, col, -0.4);
+  line([cx - s * 0.12, cy + s * 0.24, cx - s * 0.12, cy - s * 0.3], s * 0.07, col); line([cx + s * 0.34, cy + s * 0.16, cx + s * 0.34, cy - s * 0.38], s * 0.07, col);
+  line([cx - s * 0.12, cy - s * 0.3, cx + s * 0.34, cy - s * 0.38], s * 0.12, col);
+}
+function iconWaves(cx, cy, s) {
+  for (let i = 0; i < 3; i++) { G.beginPath(); const y = cy - s * 0.12 + i * s * 0.2; G.moveTo(cx - s * 0.46, y); for (let k = 0; k < 4; k++) G.quadraticCurveTo(cx - s * 0.46 + k * s * 0.23 + s * 0.115, y - s * 0.12, cx - s * 0.46 + (k + 1) * s * 0.23, y); G.lineWidth = s * 0.08; G.strokeStyle = '#fff'; G.lineCap = 'round'; G.stroke(); }
+  for (const [x, y, r] of [[0.28, -0.38, 0.07], [0.12, -0.5, 0.05], [0.36, -0.56, 0.04]]) { G.beginPath(); G.arc(cx + x * s, cy + y * s, r * s, 0, Math.PI * 2); G.lineWidth = 4; G.strokeStyle = '#fff'; G.stroke(); }
+}
+function iconFeet(cx, cy, s) {
+  for (const [x, y, a] of [[-0.18, 0.16, -0.2], [0.18, -0.14, 0.2]]) {
+    G.save(); G.translate(cx + x * s, cy + y * s); G.rotate(a);
+    ell(0, s * 0.04, s * 0.12, s * 0.17, '#fff');
+    for (const [tx, ty] of [[-0.09, -0.2], [0, -0.25], [0.09, -0.2]]) ell(tx * s, ty * s, s * 0.045, s * 0.05, '#fff');
+    G.restore();
+  }
+}
+function drawWing(x, y, len, side, flap, col = '#FFFFFF', edge = '#7EC4F5') {
+  G.save(); G.translate(x, y); G.scale(side, 1); G.rotate(-0.5 - flap);
+  G.beginPath(); G.moveTo(0, 0); G.quadraticCurveTo(len * 0.5, -len * 0.55, len, -len * 0.25); G.quadraticCurveTo(len * 0.75, -len * 0.05, len * 0.8, len * 0.08);
+  G.quadraticCurveTo(len * 0.5, len * 0.05, len * 0.55, len * 0.2); G.quadraticCurveTo(len * 0.25, len * 0.18, 0, 0); G.closePath(); fillStroke(col, Math.max(3, len * 0.06), edge);
+  G.restore();
+}
+function iconWings(cx, cy, s) { drawWing(cx - s * 0.04, cy + s * 0.08, s * 0.5, -1, 0.2, '#FFFFFF', '#FFFFFF'); drawWing(cx + s * 0.04, cy + s * 0.08, s * 0.5, 1, 0.2, '#FFFFFF', '#FFFFFF'); ell(cx, cy + s * 0.1, s * 0.08, s * 0.16, '#fff'); }
+function iconMagnifier(cx, cy, s) { ell(cx - s * 0.08, cy - s * 0.08, s * 0.3, s * 0.3, 'rgba(220,240,255,0.7)', 0, s * 0.08, '#fff'); line([cx + s * 0.14, cy + s * 0.14, cx + s * 0.42, cy + s * 0.42], s * 0.13, '#fff'); }
+function drawCorner() {
+  const h = homeBtn(), m = muteBtn();
+  bigButton(h, '#FFB547'); iconHouse(h.x + h.w / 2, h.y + h.h / 2 + 4, 60);
+  bigButton(m, '#7FC8F0'); iconSpeaker(m.x + m.w / 2, m.y + m.h / 2, 64, muted);
+}
+/** The sticker this game gives: a round sticker with a crayon and a star. */
+function drawSticker(x, y, r, k) {
+  starPath(x, y, r, r * 0.86, 0, 14); fillStroke(['#FF8FB8', '#7EC4F5', '#72D9B0', '#FFD95A', '#B48CF0'][k % 5], 4);
+  G.beginPath(); G.arc(x, y, r * 0.7, 0, Math.PI * 2); fillStroke('#FFFDF5', 3);
+  G.save(); G.translate(x - r * 0.1, y + r * 0.05); G.rotate(0.7);
+  rrp(-r * 0.12, -r * 0.42, r * 0.24, r * 0.7, r * 0.06, ['#F0504A', '#4AA3F0', '#5CC45A', '#F7994A', '#A57BE0'][k % 5], 2.5);
+  poly([-r * 0.12, -r * 0.42, r * 0.12, -r * 0.42, 0, -r * 0.62], '#FFE0B0', 2.5);
+  G.restore();
+  starPath(x + r * 0.3, y - r * 0.28, r * 0.2, r * 0.09, 0.2); fillStroke('#FFD23F', 2);
+}
+
+// ---- Sound: Web Audio chirps, voice clips, mute ------------------------------------------
+let audio = null, muted = false;
+function startAudio() {
+  if (!audio) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC && !window.GAME_AUDIO) return;
+    const ac = window.GAME_AUDIO || new AC(); // a check may inject one
+    const out = ac.createGain(); out.gain.value = muted ? 0 : tune.volume;
+    out.connect(ac.destination);
+    const voiceOut = ac.createGain(); voiceOut.gain.value = tune.voiceVolume; voiceOut.connect(out);
+    audio = { ac, out, voiceOut };
+    decodeVoices();
+  }
+  if (audio.ac.state === 'suspended' && audio.ac.resume) audio.ac.resume();
+}
+function setMuted(m) {
+  if (window.Reward) Reward.setMuted(m);
+  muted = m; if (audio) { audio.out.gain.value = m ? 0 : tune.volume; audio.voiceOut.gain.value = tune.voiceVolume; }
+  if (m) stopVoice();
+}
+addEventListener('tune', () => setMuted(muted));
+function chirp(f1, f2, dur, type = 'sine', vol = 0.25, delay = 0) {
+  if (!audio || muted || !audio.ac.createOscillator) return;
+  const t = audio.ac.currentTime + delay, o = audio.ac.createOscillator(), g = audio.ac.createGain();
+  o.type = type; o.frequency.setValueAtTime(f1, t); o.frequency.exponentialRampToValueAtTime(f2, t + dur);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.015);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(audio.out); o.start(t); o.stop(t + dur + 0.02);
+}
+const SFX = {
+  tap() { chirp(660, 880, 0.06, 'sine', 0.15); },
+  pick() { chirp(520, 780, 0.08, 'triangle', 0.13); },
+  snip() { chirp(2400, 1400, 0.04, 'square', 0.04); chirp(2600, 1600, 0.04, 'square', 0.04, 0.07); },
+  magic() { [880, 1100, 1320, 1760].forEach((f, i) => chirp(f, f * 1.02, 0.18, 'triangle', 0.1, i * 0.07)); },
+  splash() { [900, 700, 1100, 600, 1300].forEach((f, i) => chirp(f, f * 0.5, 0.12, 'triangle', 0.08, i * 0.04)); chirp(200, 80, 0.3, 'sine', 0.2); },
+  boing() { chirp(220, 520, 0.18, 'sine', 0.2); chirp(520, 300, 0.12, 'sine', 0.1, 0.16); },
+  whoosh() { chirp(300, 1400, 0.3, 'sine', 0.12); chirp(600, 2000, 0.25, 'triangle', 0.05, 0.05); },
+  giggle() { [900, 1100, 950, 1200].forEach((f, i) => chirp(f, f * 1.1, 0.06, 'triangle', 0.1, i * 0.07)); },
+  call() { chirp(700, 1000, 0.1, 'sine', 0.12); chirp(1000, 1300, 0.12, 'sine', 0.1, 0.12); },
+  bye() { [784, 659, 523].forEach((f, i) => chirp(f, f, 0.16, 'triangle', 0.1, i * 0.14)); },
+  fanfare() { [523, 659, 784, 659, 784, 1046].forEach((f, i) => chirp(f, f * 1.01, 0.22, 'triangle', 0.2, i * 0.12)); },
+  song(len) { // a little tune, looped for the dance
+    const notes = [523, 659, 784, 659, 698, 880, 784, 0, 587, 698, 880, 698, 659, 784, 1046, 0];
+    const beat = 0.28, n = Math.floor(len / beat);
+    for (let i = 0; i < n; i++) { const f = notes[i % notes.length]; if (f) chirp(f, f * 1.005, 0.22, 'triangle', 0.14, i * beat); if (i % 2 === 0) chirp(130, 70, 0.12, 'sine', 0.16, i * beat); }
+  },
+};
+
+// Voice: neural-voice mp3 clips packed in voice.js. A clip that is missing or will not decode
+// falls back to the browser's speech.
+const VOICE_DATA = window.VOICE || {}, VOICE_TEXT = window.VOICE_TEXT || {};
+const clips = {}; // key -> { buf, from, len } with the silence trimmed off both ends
+let voiceSources = [], voiceDecoding = false;
+const VOICE_FIRST = ['hello', 'tip', 'cutting', 'wow', 'how', 'm_swim', 'm_walk', 'm_fly', 'go_swim', 'go_walk', 'go_fly', 'hi'];
+function b64ToBuf(s) { const bin = atob(s), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u.buffer; }
+function trimClip(buf) {
+  const d = buf.getChannelData(0), th = 0.012, pad = Math.round(buf.sampleRate * 0.03);
+  let a = 0, b = d.length - 1;
+  while (a < b && Math.abs(d[a]) < th) a++;
+  while (b > a && Math.abs(d[b]) < th) b--;
+  a = Math.max(0, a - pad); b = Math.min(d.length - 1, b + pad);
+  return { buf, from: a / buf.sampleRate, len: Math.max(0.05, (b - a) / buf.sampleRate) };
+}
+function decodeVoices() { // one clip at a time, the first lines first, so an old tablet never stalls
+  if (voiceDecoding || !audio || !audio.ac.decodeAudioData) return; voiceDecoding = true;
+  const keys = VOICE_FIRST.filter(k => VOICE_DATA[k]).concat(Object.keys(VOICE_DATA).filter(k => !VOICE_FIRST.includes(k)));
+  let i = 0;
+  const next = () => {
+    if (i >= keys.length) return;
+    const k = keys[i++];
+    let done = false;
+    const go = () => { if (!done) { done = true; next(); } };
+    const ok = b => { try { clips[k] = trimClip(b); } catch (e) { /* skip this clip */ } go(); };
+    try {
+      const p = audio.ac.decodeAudioData(b64ToBuf(VOICE_DATA[k]), ok, go);
+      if (p && p.catch) p.catch(go);
+    } catch (e) { go(); }
+  };
+  next();
+}
+let ttsVoice = null, ttsUnlocked = false;
+const canSpeak = 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window;
+function pickVoice() {
+  if (!canSpeak) return;
+  const re = LANG === 'en' ? /^en/i : /^ko/i;
+  const vs = speechSynthesis.getVoices().filter(v => re.test(v.lang));
+  ttsVoice = vs.find(v => /yuna|google|samsung|neural|samantha/i.test(v.name)) || vs[0] || null;
+}
+if (canSpeak) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
+function unlockTTS() { // iOS speaks only after a first utterance inside a tap
+  if (ttsUnlocked || !canSpeak) return; ttsUnlocked = true;
+  try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch (e) { /* clips still play */ }
+}
+function stopVoice() {
+  for (const s of voiceSources) { try { s.stop(); } catch (e) { /* already ended */ } }
+  voiceSources = [];
+  if (canSpeak) { try { speechSynthesis.cancel(); } catch (e) { /* none */ } }
+}
+/** Speaks the clips in order; returns about how long that takes, in seconds. */
+function speak(keys) {
+  keys = keys.filter(k => k && VOICE_TEXT[k] !== undefined);
+  const words = keys.map(k => VOICE_TEXT[k]).join(' ');
+  events.push({ type: 'say', keys: keys.join(','), text: words });
+  stopVoice();
+  const guess = 0.3 + words.length * (LANG === 'en' ? 0.065 : 0.11);
+  if (muted || !keys.length) return guess;
+  if (audio && keys.every(k => clips[k])) {
+    const t0 = audio.ac.currentTime + 0.03; let t = t0;
+    for (const k of keys) {
+      const c = clips[k], src = audio.ac.createBufferSource();
+      src.buffer = c.buf; src.connect(audio.voiceOut); src.start(t, c.from, c.len);
+      voiceSources.push(src); t += c.len + tune.voiceGap;
+    }
+    return t - t0;
+  }
+  if (canSpeak) {
+    try {
+      const u = new SpeechSynthesisUtterance(words);
+      u.lang = LANG === 'en' ? 'en-US' : 'ko-KR'; if (ttsVoice) u.voice = ttsVoice; u.rate = 0.9; u.pitch = 1.15;
+      speechSynthesis.speak(u);
+    } catch (e) { /* silent: the game still plays */ }
+  }
+  return guess;
+}
+
+// ---- Save: counts in localStorage, the friends' pictures in IndexedDB; nothing leaves the device ----
+function loadSave() {
+  const fresh = { stickers: 0, added: 0, seeded: false };
+  if (CHECKED) return fresh;
+  try { const s = JSON.parse(localStorage.getItem(SAVE_KEY)); if (s && typeof s.stickers === 'number') return Object.assign(fresh, s); } catch (e) { /* fresh */ }
+  return fresh;
+}
+function persist() { if (CHECKED) return; try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch (e) { /* private mode: play on */ } }
+let save = loadSave();
+const onBoard = () => save.stickers === 0 ? 0 : ((save.stickers - 1) % tune.boardSize) + 1;
+/** The friends' stickers: { id, motion, img (PNG data URL), n (order) } in IndexedDB 'paper-alive'. */
+const DB = {
+  db: null,
+  open() {
+    return new Promise(res => {
+      if (CHECKED || !window.indexedDB) return res(null);
+      try {
+        const r = indexedDB.open('paper-alive', 1);
+        r.onupgradeneeded = () => { try { r.result.createObjectStore('friends', { keyPath: 'id' }); } catch (e) { /* there already */ } };
+        r.onsuccess = () => { DB.db = r.result; res(DB.db); };
+        r.onerror = () => res(null); r.onblocked = () => res(null);
+      } catch (e) { res(null); }
+    });
+  },
+  run(mode, fn) {
+    return new Promise(res => {
+      if (!DB.db) return res(null);
+      try { const tx = DB.db.transaction('friends', mode), st = tx.objectStore('friends'), q = fn(st); tx.oncomplete = () => res(q && q.result); tx.onerror = () => res(null); tx.onabort = () => res(null); } catch (e) { res(null); }
+    });
+  },
+  all() { return DB.run('readonly', st => st.getAll()); },
+  put(rec) { return DB.run('readwrite', st => st.put(rec)); },
+  del(id) { return DB.run('readwrite', st => st.delete(id)); },
+  clear() { return DB.run('readwrite', st => st.clear()); },
+};
+
+// ---- Input: one finger (Pointer Events) for taps, plus keys for checks ----------------------
+const down = new Set(), hit = new Set(), taps = [];
+const ptr = { on: false, id: null };
+const pressed = code => hit.has(code);
+addEventListener('keydown', e => {
+  startAudio();
+  if (!e.repeat) { down.add(e.code); hit.add(e.code); }
+  if (e.code === 'Space' || e.code.startsWith('Arrow') || e.code === 'Backspace') e.preventDefault();
+});
+addEventListener('keyup', e => down.delete(e.code));
+function toLogical(e) { const r = canvas.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width * W, y: (e.clientY - r.top) / r.height * H }; }
+canvas.addEventListener('pointerdown', e => {
+  e.preventDefault(); startAudio(); unlockTTS();
+  if (ptr.on) return; // one finger at a time
+  ptr.on = true; ptr.id = e.pointerId;
+  try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* old browser */ }
+  const p = toLogical(e), R = camRect();
+  window.CAM_TAP = !!(R && inside(p, R)); // full screen waits: the camera needs this tap
+  taps.push(p);
+});
+function endPointer(e) { if (ptr.on && e.pointerId === ptr.id) ptr.on = false; }
+canvas.addEventListener('pointerup', endPointer);
+canvas.addEventListener('pointercancel', endPointer);
+addEventListener('blur', () => down.clear());
+for (const ev of ['gesturestart', 'dblclick', 'contextmenu', 'selectstart']) document.addEventListener(ev, e => e.preventDefault());
+document.addEventListener('touchmove', e => e.preventDefault(), { passive: false });
+
+// The camera opens from the click itself: a browser opens it only inside the tap's own event.
+const photoInput = document.getElementById('photo');
+/** The camera button on the screen now, or null. */
+function camRect() {
+  if (!state || state.confirm) return null;
+  if (scene === 'play') return state.panel ? (state.panel.t >= 0 ? resultBtn(0) : null) : camBtn();
+  if (scene === 'choose') return camBtn();
+  if (scene === 'cut' && state.cut && state.cut.failed && state.cut.t > 1) return oopsBtn(0);
+  return null;
+}
+canvas.addEventListener('click', e => {
+  const R = camRect(), p = toLogical(e);
+  if (R && inside(p, R) && !CHECKED) { try { photoInput.value = ''; photoInput.click(); } catch (err) { /* no camera here */ } }
+});
+photoInput.addEventListener('change', () => {
+  const f = photoInput.files && photoInput.files[0];
+  if (!f) return;
+  startAudio();
+  const url = URL.createObjectURL(f), img = new Image();
+  img.onload = () => { const w = img.naturalWidth, h = img.naturalHeight; try { startCut(img, w, h, 'camera'); } catch (e) { startCut(null, 0, 0, 'camera'); } URL.revokeObjectURL(url); };
+  img.onerror = () => { startCut(null, 0, 0, 'camera'); URL.revokeObjectURL(url); };
+  img.src = url;
+});
+
+function cornerTap(t) { // true when a corner button took the tap
+  if (inside(t, muteBtn())) { setMuted(!muted); SFX.tap(); return true; }
+  if (inside(t, homeBtn())) { goHome(); return true; }
+  return false;
+}
+function goHome() {
+  stopVoice(); SFX.tap();
+  if (scene === 'title') { events.push({ type: 'hub' }); if (!CHECKED) location.href = HUB_URL; }
+  else if (scene === 'play') toTitle();
+  else toPlay(); // from the scissors or the motion choice: back to the world, the photo is dropped
+}
+
+// ---- Cutting the drawing out of the photo -------------------------------------------------
+// All of it runs here on the device. The paper's brightness is measured cell by cell (so a
+// shadow across the page is still paper), a pixel darker or more colourful than its paper is
+// drawing, anything touching the photo's edge (the table) is dropped, gaps in outlines are
+// closed so the inside of a drawn shape is kept, and the cut gets a white sticker edge.
+/** Grows a 0/1 mask by r pixels (a square), in two passes with running counts. */
+function dilate(m, w, h, r) {
+  if (r <= 0) return m.slice();
+  const t = new Uint8Array(w * h), o = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) {
+    let c = 0; const row = y * w;
+    for (let x = 0; x < Math.min(r, w); x++) c += m[row + x];
+    for (let x = 0; x < w; x++) { if (x + r < w) c += m[row + x + r]; if (x - r - 1 >= 0) c -= m[row + x - r - 1]; t[row + x] = c > 0 ? 1 : 0; }
+  }
+  for (let x = 0; x < w; x++) {
+    let c = 0;
+    for (let y = 0; y < Math.min(r, h); y++) c += t[y * w + x];
+    for (let y = 0; y < h; y++) { if (y + r < h) c += t[(y + r) * w + x]; if (y - r - 1 >= 0) c -= t[(y - r - 1) * w + x]; o[y * w + x] = c > 0 ? 1 : 0; }
+  }
+  return o;
+}
+/**
+ * Cuts the drawing out of a photo (an image or canvas of sw x sh).
+ * Returns { ok, why, photo, pw, ph, crop, bx, by, contour, sticker, area }: photo is the photo at
+ * the cutting size; crop the cut (white edge, see-through around it) at that size, placed at
+ * bx, by; contour points round it for the scissors; sticker the cut ready for the world.
+ */
+function cutPhoto(src, sw, sh) {
+  const k = Math.min(1, tune.procSize / Math.max(sw, sh));
+  const w = Math.max(16, Math.round(sw * k)), h = Math.max(16, Math.round(sh * k)), N = w * h;
+  const photo = mk(w, h), pg = photo.getContext('2d', { willReadFrequently: true });
+  pg.fillStyle = '#FFFFFF'; pg.fillRect(0, 0, w, h); pg.drawImage(src, 0, 0, w, h);
+  const res = { ok: false, why: '', photo, pw: w, ph: h, area: 0 };
+  const id = pg.getImageData(0, 0, w, h), d = id.data;
+  const L = new Float32Array(N), Sat = new Float32Array(N);
+  for (let i = 0, j = 0; i < N; i++, j += 4) {
+    const r = d[j], g = d[j + 1], b = d[j + 2];
+    L[i] = 0.299 * r + 0.587 * g + 0.114 * b; Sat[i] = Math.max(r, g, b) - Math.min(r, g, b);
+  }
+  // the paper's brightness in each cell: its bright end, raised where the cell is mostly drawing
+  const cs = Math.max(8, Math.round(Math.max(w, h) / 14)), gx = Math.ceil(w / cs), gy = Math.ceil(h / cs);
+  const p90 = new Float32Array(gx * gy), vals = [];
+  for (let cy = 0; cy < gy; cy++) for (let cx = 0; cx < gx; cx++) {
+    vals.length = 0;
+    for (let y = cy * cs; y < Math.min(h, (cy + 1) * cs); y += 2) for (let x = cx * cs; x < Math.min(w, (cx + 1) * cs); x += 2) vals.push(L[y * w + x]);
+    vals.sort((a, b) => a - b); p90[cy * gx + cx] = vals[Math.floor(vals.length * 0.9)] || 0;
+  }
+  const cell = new Float32Array(gx * gy);
+  for (let cy = 0; cy < gy; cy++) for (let cx = 0; cx < gx; cx++) {
+    let mx = 0;
+    for (let yy = Math.max(0, cy - 1); yy <= Math.min(gy - 1, cy + 1); yy++) for (let xx = Math.max(0, cx - 1); xx <= Math.min(gx - 1, cx + 1); xx++) mx = Math.max(mx, p90[yy * gx + xx]);
+    cell[cy * gx + cx] = Math.max(p90[cy * gx + cx], 0.92 * mx);
+  }
+  const bgAt = (x, y) => { // bilinear between cell centres
+    const fx = clamp(x / cs - 0.5, 0, gx - 1), fy = clamp(y / cs - 0.5, 0, gy - 1);
+    const x0 = Math.floor(fx), y0 = Math.floor(fy), x1 = Math.min(gx - 1, x0 + 1), y1 = Math.min(gy - 1, y0 + 1), ax = fx - x0, ay = fy - y0;
+    return lerp(lerp(cell[y0 * gx + x0], cell[y0 * gx + x1], ax), lerp(cell[y1 * gx + x0], cell[y1 * gx + x1], ax), ay);
+  };
+  const BG = new Float32Array(N);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) BG[y * w + x] = bgAt(x, y);
+  // how colourful plain paper is here: the middle of the bright pixels
+  const ps = [];
+  for (let i = 0; i < N; i += 7) if (L[i] > BG[i] * 0.9) ps.push(Sat[i]);
+  ps.sort((a, b) => a - b);
+  const paperSat = ps.length ? ps[Math.floor(ps.length / 2)] : 0;
+  let paperL = 0; for (let i = 0; i < gx * gy; i++) paperL += cell[i]; paperL /= gx * gy;
+  if (paperL < 70) { res.why = 'dark'; return res; }
+  // drawing: darker than its paper, or more colourful
+  const ink = new Uint8Array(N);
+  for (let i = 0; i < N; i++) {
+    const dark = (BG[i] - L[i]) / Math.max(BG[i], 60), col = (Sat[i] - paperSat) / 255;
+    if (dark > tune.inkDark || col > tune.inkColor) ink[i] = 1;
+  }
+  // the pieces of drawing: drop those touching the edge (the table) and the tiny specks
+  const lab = new Uint8Array(N), stack = new Int32Array(N), keep = new Uint8Array(N);
+  let kept = 0, edgeBest = null; const minPx = tune.minPart * N;
+  for (let s = 0; s < N; s++) {
+    if (!ink[s] || lab[s]) continue;
+    let sp = 0, n = 0, edge = false, ex0 = w, ex1 = 0, ey0 = h, ey1 = 0; stack[sp++] = s; lab[s] = 1; const members = [];
+    while (sp) {
+      const p = stack[--sp]; members.push(p); n++;
+      const x = p % w, y = (p - x) / w;
+      if (x < ex0) ex0 = x; if (x > ex1) ex1 = x; if (y < ey0) ey0 = y; if (y > ey1) ey1 = y;
+      if (x <= 1 || y <= 1 || x >= w - 2 || y >= h - 2) edge = true;
+      if (x > 0 && ink[p - 1] && !lab[p - 1]) { lab[p - 1] = 1; stack[sp++] = p - 1; }
+      if (x < w - 1 && ink[p + 1] && !lab[p + 1]) { lab[p + 1] = 1; stack[sp++] = p + 1; }
+      if (y > 0 && ink[p - w] && !lab[p - w]) { lab[p - w] = 1; stack[sp++] = p - w; }
+      if (y < h - 1 && ink[p + w] && !lab[p + w]) { lab[p + w] = 1; stack[sp++] = p + w; }
+    }
+    if (!edge && n >= minPx) { for (const p of members) keep[p] = 1; kept += n; }
+    // a drawing that runs off the photo's edge: kept as a stand-by, unless it frames the photo
+    // (the table round the paper spans it) or is most of it
+    else if (edge && n >= minPx * 4 && n < N * 0.3 && (ex1 - ex0) < w * 0.85 && (ey1 - ey0) < h * 0.85 && (!edgeBest || n > edgeBest.length)) edgeBest = members;
+  }
+  if (!kept && edgeBest) { for (const p of edgeBest) keep[p] = 1; kept = edgeBest.length; res.edge = true; }
+  if (!kept) { res.why = 'nothing'; return res; }
+  // close the outlines' gaps, then everything the outside cannot reach is the shape
+  const closed = dilate(keep, w, h, Math.round(tune.gapClose * w / tune.procSize) || 0);
+  const outside = new Uint8Array(N); let sp = 0;
+  const push = p => { if (!closed[p] && !outside[p]) { outside[p] = 1; stack[sp++] = p; } };
+  for (let x = 0; x < w; x++) { push(x); push((h - 1) * w + x); }
+  for (let y = 0; y < h; y++) { push(y * w); push(y * w + w - 1); }
+  while (sp) {
+    const p = stack[--sp], x = p % w;
+    if (x > 0) push(p - 1); if (x < w - 1) push(p + 1); if (p >= w) push(p - w); if (p < N - w) push(p + w);
+  }
+  let area = 0; for (let i = 0; i < N; i++) if (!outside[i]) area++;
+  res.area = area / N;
+  if (res.area > tune.tooBig) { res.why = 'toobig'; return res; }
+  const shapeM = new Uint8Array(N); for (let i = 0; i < N; i++) shapeM[i] = outside[i] ? 0 : 1;
+  const stick = dilate(shapeM, w, h, Math.round(tune.border * w / tune.procSize));
+  // the cut's box, with room round it
+  let bx0 = w, by0 = h, bx1 = 0, by1 = 0;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (stick[y * w + x]) { if (x < bx0) bx0 = x; if (x > bx1) bx1 = x; if (y < by0) by0 = y; if (y > by1) by1 = y; }
+  const bw = bx1 - bx0 + 1, bh = by1 - by0 + 1;
+  const crop = mk(bw, bh), cg = crop.getContext('2d'), out = cg.createImageData(bw, bh), o = out.data;
+  for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) {
+    const p = (y + by0) * w + (x + bx0), q = (y * bw + x) * 4;
+    if (!stick[p]) continue;
+    // a soft edge: how much of the 3x3 round it is sticker
+    let a = 0; for (let yy = -1; yy <= 1; yy++) for (let xx = -1; xx <= 1; xx++) { const X = x + bx0 + xx, Y = y + by0 + yy; if (X >= 0 && Y >= 0 && X < w && Y < h && stick[Y * w + X]) a++; }
+    o[q + 3] = Math.round(255 * a / 9);
+    if (!shapeM[p]) { o[q] = o[q + 1] = o[q + 2] = 255; continue; } // the white sticker edge
+    const f = Math.min(2.2, 250 / Math.max(BG[p], 1)); // the photo's light evened out: paper goes white
+    let r = Math.min(255, d[p * 4] * f), g = Math.min(255, d[p * 4 + 1] * f), b = Math.min(255, d[p * 4 + 2] * f);
+    const m = (r + g + b) / 3; r = m + (r - m) * 1.25; g = m + (g - m) * 1.25; b = m + (b - m) * 1.25;
+    if (!ink[p]) { r += (255 - r) * 0.75; g += (255 - g) * 0.75; b += (255 - b) * 0.75; }
+    o[q] = clamp(Math.round(r), 0, 255); o[q + 1] = clamp(Math.round(g), 0, 255); o[q + 2] = clamp(Math.round(b), 0, 255);
+  }
+  cg.putImageData(out, 0, 0);
+  // the scissors' path: from the middle outwards, the farthest sticker pixel at each angle
+  let sx = 0, sy = 0, sn = 0;
+  for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) if (shapeM[y * w + x]) { sx += x; sy += y; sn++; }
+  sx /= sn || 1; sy /= sn || 1;
+  const contour = [];
+  for (let i = 0; i < 72; i++) {
+    const a = i / 72 * Math.PI * 2 - Math.PI / 2, ca = Math.cos(a), sa = Math.sin(a); let best = 4;
+    for (let r = 4; r < Math.max(w, h); r += 2) { const x = Math.round(sx + ca * r), y = Math.round(sy + sa * r); if (x < 0 || y < 0 || x >= w || y >= h) break; if (stick[y * w + x]) best = r; }
+    contour.push([sx + ca * best, sy + sa * best]);
+  }
+  Object.assign(res, { ok: true, crop, bx: bx0, by: by0, contour, sticker: bakeSticker(crop) });
+  return res;
+}
+/** The cut at its kept size, with a soft shadow under it (drawn once, not every frame). */
+function bakeSticker(crop) {
+  const ks = Math.min(1, tune.keepSize / Math.max(crop.width, crop.height)), pad = 14;
+  const w = Math.round(crop.width * ks), h = Math.round(crop.height * ks), c = mk(w + pad * 2, h + pad * 2), g = c.getContext('2d');
+  g.shadowColor = 'rgba(40,50,80,0.32)'; g.shadowBlur = 10; g.shadowOffsetY = 6;
+  g.drawImage(crop, pad, pad - 3, w, h);
+  return c;
+}
+
+// ---- The sample drawings: a photo of crayon on paper, drawn in code ----------------------
+function crayonPath(g, R, pts, closed) {
+  g.beginPath(); g.moveTo(pts[0][0] + (R() - 0.5) * 3, pts[0][1] + (R() - 0.5) * 3);
+  for (let i = 1; i < pts.length; i++) g.lineTo(pts[i][0] + (R() - 0.5) * 3, pts[i][1] + (R() - 0.5) * 3);
+  if (closed) g.closePath();
+}
+/** A crayon line: a few rough passes, a little see-through. */
+function crayonLine(g, R, pts, col, lw, closed = true) {
+  g.save(); g.strokeStyle = col; g.lineCap = 'round'; g.lineJoin = 'round';
+  for (let p = 0; p < 3; p++) { g.globalAlpha = 0.55; g.lineWidth = lw * (0.75 + p * 0.15); crayonPath(g, R, closed ? pts.concat([pts[0]]) : pts, false); g.stroke(); }
+  g.restore();
+}
+/** A crayon fill: scribbled back and forth inside the shape. */
+function crayonFill(g, R, pts, col) {
+  let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
+  for (const [x, y] of pts) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+  g.save(); g.beginPath(); g.moveTo(pts[0][0], pts[0][1]); for (const [x, y] of pts) g.lineTo(x, y); g.closePath(); g.clip();
+  g.strokeStyle = col; g.lineWidth = 7; g.lineCap = 'round'; g.globalAlpha = 0.8;
+  g.beginPath();
+  for (let y = y0 - 4; y < y1 + 6; y += 6) { g.moveTo(x0 - 6, y + (R() - 0.5) * 4); g.lineTo(x1 + 6, y + 5 + (R() - 0.5) * 4); }
+  g.stroke(); g.restore();
+}
+const ovalPts = (cx, cy, rx, ry, n = 36, a0 = 0, a1 = Math.PI * 2) => { const p = []; for (let i = 0; i <= n; i++) { const a = a0 + (a1 - a0) * i / n; p.push([cx + Math.cos(a) * rx, cy + Math.sin(a) * ry]); } return p; };
+const INK = '#2E2A33';
+function shape(g, R, pts, col, lw = 7) { if (col) crayonFill(g, R, pts, col); crayonLine(g, R, pts, INK, lw); }
+function dotEye(g, R, x, y, r) { shape(g, R, ovalPts(x, y, r, r, 18), '#FFFFFF', 5); g.fillStyle = INK; g.beginPath(); g.arc(x + r * 0.25, y, r * 0.45, 0, Math.PI * 2); g.fill(); }
+const SAMPLE_ART = {
+  fish(g, R) {
+    shape(g, R, [[-105, 0], [-185, -72], [-170, 0], [-185, 72]], '#F25C54');
+    shape(g, R, [[-30, -58], [10, -118], [55, -56]], '#F25C54');
+    shape(g, R, ovalPts(0, 0, 125, 72), '#F7942E');
+    for (const [x, y] of [[-40, -18], [-40, 22], [-5, 0], [-75, 0]]) crayonLine(g, R, ovalPts(x, y, 16, 16, 10, -1.2, 1.2), '#C4572A', 4, false);
+    dotEye(g, R, 70, -18, 15); crayonLine(g, R, ovalPts(92, 16, 16, 10, 10, 0.2, 2.6), INK, 5, false);
+  },
+  bird(g, R) {
+    shape(g, R, [[-80, 0], [-160, -50], [-145, 10], [-160, 50]], '#2A62B8');
+    crayonLine(g, R, [[-10, 85], [-20, 128], [-40, 135]], '#E88A1A', 6, false); crayonLine(g, R, [[25, 85], [25, 130], [5, 136]], '#E88A1A', 6, false);
+    shape(g, R, ovalPts(0, 10, 100, 82), '#3D8BEA');
+    shape(g, R, ovalPts(25, 38, 52, 40), '#FFD23F');
+    shape(g, R, ovalPts(-30, 0, 58, 34, 30, 0, Math.PI * 2), '#2A62B8');
+    shape(g, R, [[90, -12], [140, 4], [90, 22]], '#F7942E');
+    dotEye(g, R, 52, -24, 14);
+  },
+  cat(g, R) {
+    crayonLine(g, R, [[-100, 30], [-150, 0], [-165, -50], [-145, -80]], '#E58A1E', 16, false);
+    for (const x of [-60, -20, 30, 70]) shape(g, R, [[x - 14, 70], [x + 14, 70], [x + 14, 122], [x - 14, 122]], '#F2A541');
+    shape(g, R, ovalPts(0, 40, 110, 58), '#F2A541');
+    shape(g, R, [[60, -60], [62, -118], [100, -78]], '#F2A541'); shape(g, R, [[118, -80], [150, -120], [155, -60]], '#F2A541');
+    shape(g, R, ovalPts(108, -30, 60, 54), '#F2A541');
+    for (const y of [-10, 30]) crayonLine(g, R, [[-40, y], [-10, y + 25]], '#C4572A', 6, false);
+    dotEye(g, R, 88, -40, 11); dotEye(g, R, 128, -40, 11);
+    crayonLine(g, R, [[100, -14], [108, -8], [116, -14]], INK, 5, false);
+    for (const s of [-1, 1]) { crayonLine(g, R, [[108 + s * 20, -12], [108 + s * 62, -20]], INK, 3, false); crayonLine(g, R, [[108 + s * 20, -6], [108 + s * 60, 2]], INK, 3, false); }
+  },
+  butterfly(g, R) {
+    for (const s of [-1, 1]) {
+      shape(g, R, ovalPts(s * 70, -45, 72, 58), '#F07AB0');
+      shape(g, R, ovalPts(s * 55, 52, 50, 42), '#A66CDB');
+      shape(g, R, ovalPts(s * 80, -50, 20, 18, 14), '#FFD23F', 4);
+      shape(g, R, ovalPts(s * 55, 55, 14, 12, 12), '#7EC4F5', 4);
+      crayonLine(g, R, [[s * 6, -70], [s * 30, -125], [s * 42, -130]], INK, 5, false);
+    }
+    shape(g, R, ovalPts(0, 0, 15, 85, 24), '#6B4A33');
+  },
+  car(g, R) {
+    shape(g, R, [[-170, 30], [-170, -20], [-100, -32], [-60, -92], [60, -92], [110, -32], [170, -22], [170, 30]], '#E63946');
+    shape(g, R, [[-48, -38], [-30, -78], [-5, -78], [-5, -38]], '#9AD3F5', 5);
+    shape(g, R, [[15, -38], [15, -78], [50, -78], [80, -38]], '#9AD3F5', 5);
+    shape(g, R, ovalPts(-95, 35, 40, 40, 24), '#3A3A44'); shape(g, R, ovalPts(-95, 35, 16, 16, 14), '#C8CCD8', 4);
+    shape(g, R, ovalPts(95, 35, 40, 40, 24), '#3A3A44'); shape(g, R, ovalPts(95, 35, 16, 16, 14), '#C8CCD8', 4);
+    shape(g, R, ovalPts(155, -6, 12, 12, 12), '#FFD23F', 4);
+  },
+  turtle(g, R) {
+    for (const x of [-80, 70]) shape(g, R, ovalPts(x, 52, 32, 22, 20), '#9ED46B');
+    shape(g, R, ovalPts(150, 0, 44, 38), '#9ED46B');
+    shape(g, R, [[-150, 30], [-190, 46], [-148, 48]], '#9ED46B');
+    shape(g, R, ovalPts(0, 30, 145, 120, 40, Math.PI, Math.PI * 2).concat([[145, 34], [-145, 34]]), '#4FA84F');
+    for (const [x, y] of [[-60, -20], [5, -55], [65, -15]]) shape(g, R, ovalPts(x, y, 28, 24, 6), '#2E7D32', 5);
+    dotEye(g, R, 160, -12, 10); crayonLine(g, R, ovalPts(160, 10, 14, 8, 10, 0.2, 2.6), INK, 4, false);
+  },
+  /** Not a drawing: the table and no paper, to show the "try again" path. */
+  none(g, R) { g.fillStyle = '#7B5A3A'; g.fillRect(-400, -300, 800, 600); for (let i = 0; i < 30; i++) crayonLine(g, R, [[-400, -300 + i * 20], [400, -290 + i * 20]], '#6A4A2E', 6, false); },
+};
+function pg0(g) { const q = g.createLinearGradient(0, 0, 640, 480); q.addColorStop(0, '#FCFAF4'); q.addColorStop(1, '#E0DBCF'); return q; }
+/** A photo of a sample drawing: paper on a table, lit unevenly, with the tablet's shadow in a corner. */
+function samplePhoto(key) {
+  const c = mk(640, 480), g = c.getContext('2d'), R = makeRng(key.length * 977 + key.charCodeAt(0));
+  g.fillStyle = '#A98A6A'; g.fillRect(0, 0, 640, 480);
+  for (let i = 0; i < 18; i++) { g.strokeStyle = 'rgba(90,60,30,0.25)'; g.lineWidth = 3; g.beginPath(); g.moveTo(0, i * 28 + R() * 8); g.bezierCurveTo(200, i * 28 + 10, 420, i * 28 - 8, 640, i * 28 + R() * 8); g.stroke(); }
+  g.save(); g.translate(320, 240); g.rotate((R() - 0.5) * 0.06);
+  const pg = g.createLinearGradient(-290, -215, 290, 215); pg.addColorStop(0, '#FCFAF4'); pg.addColorStop(1, '#E0DBCF');
+  g.fillStyle = pg; g.fillRect(-292, -212, 584, 424);
+  g.restore();
+  if (key === 'edge') { g.fillStyle = pg0(g); g.fillRect(0, 0, 640, 480); } // checks only: paper fills the photo, the fish runs off its edge
+  g.save(); g.translate(key === 'edge' ? 560 : 320, 250); SAMPLE_ART[key === 'edge' ? 'fish' : key](g, R); g.restore();
+  const sg = g.createRadialGradient(610, 470, 10, 610, 470, 230); sg.addColorStop(0, 'rgba(0,0,0,0.2)'); sg.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = sg; g.fillRect(0, 0, 640, 480);
+  return c;
+}
+
+// ---- The friends in the world ----------------------------------------------------------------
+let scene, state;
+let nextId = 1;
+/** A friend: its sticker (img), its move (swim, walk, fly) and where it is. */
+function makeFriend(img, motion, id, x, y) {
+  const Z = zone(motion);
+  const f = { id, img, motion, x: x === undefined ? lerp(Z.x0, Z.x1, rng()) : x, y: y === undefined ? lerp(Z.y0, Z.y1, rng()) : y,
+    vx: (rng() < 0.5 ? -1 : 1) * speedOf(motion), vy: 0, dir: 1, ph: rng() * 10, z: 0, vz: 0, spin: 0, happy: 0, target: null, enter: null, leaving: 0, home: 0 };
+  f.home = f.y; f.dir = Math.sign(f.vx) || 1;
+  return f;
+}
+const speedOf = m => m === 'swim' ? tune.swimSpeed : m === 'fly' ? tune.flySpeed : tune.walkSpeed;
+function keepInZone(f) { const Z = zone(f.motion); f.x = clamp(f.x, Z.x0, Z.x1); f.y = clamp(f.y, Z.y0, Z.y1); f.home = clamp(f.home, Z.y0, Z.y1); }
+/** How big a friend is drawn: its long side, smaller far back in the meadow. */
+function scaleOf(f) {
+  const im = f.img; if (!im || !im.width) return 0;
+  let L = f.motion === 'fly' ? tune.flySize : f.motion === 'swim' ? tune.friendSize * 0.85 : tune.friendSize;
+  if (f.motion === 'walk') { const Z = zone('walk'); L *= 0.8 + 0.3 * clamp((f.y - Z.y0) / (Z.y1 - Z.y0), 0, 1); }
+  return L / Math.max(im.width, im.height);
+}
+/** The friend's box on screen, for taps. */
+function boxOf(f) {
+  const s = scaleOf(f), w = f.img.width * s, h = f.img.height * s;
+  if (f.motion === 'walk') return { x: f.x - w / 2, y: f.y - h - f.z, w, h };
+  return { x: f.x - w / 2, y: f.y - h / 2 - f.z, w, h };
+}
+/** Draws the sticker in strips, each nudged up or down by a wave: it bends as it swims or flies. */
+function drawWavy(im, dw, dh, t, amp, n = 12) {
+  const sw = im.width / n;
+  for (let i = 0; i < n; i++) {
+    const off = Math.sin(t * 6 - i * 0.7) * amp * (0.35 + 0.65 * Math.abs(i - n / 2) / (n / 2));
+    G.drawImage(im, i * sw, 0, sw, im.height, -dw / 2 + i * dw / n, -dh / 2 + off, dw / n + 0.8, dh);
+  }
+}
+function drawFriendAt(f, t, dance) {
+  const im = f.img; if (!im || !im.width) return;
+  let s = scaleOf(f), x = f.x, y = f.y, alpha = 1;
+  if (f.enter) {
+    const k = clamp(f.enter.t / tune.enterTime, 0, 1), e = ease(k);
+    x = lerp(f.enter.x0, f.x, e); y = lerp(f.enter.y0, f.y, e) - S(k * Math.PI) * 160; s = lerp(f.enter.s0, s, e);
+  }
+  if (f.leaving) { alpha = clamp(1 - f.leaving / 1.2, 0, 1); y -= f.leaving * 90; }
+  const dw = im.width * s, dh = im.height * s, ph = f.ph;
+  G.save(); G.globalAlpha = alpha; G.translate(x, y - f.z);
+  const wig = dance ? S(t * 9 + ph) * 0.22 : 0;
+  if (f.motion === 'walk') {
+    const step = f.enter ? 0 : Math.abs(S(ph * 7)) * 10 + (dance ? Math.abs(S(t * 9)) * 20 : 0);
+    if (!f.z && !f.enter) ell(0, 2, dw * 0.38, 9, 'rgba(40,80,30,0.22)');
+    G.rotate(S(ph * 7) * 0.07 + wig); G.translate(0, -step);
+    const fy = 0, fx = dw * 0.18, lift = S(ph * 7);
+    ell(-fx, fy - Math.max(0, lift) * 8, 20, 11, '#F7994A', 0, 4); ell(fx, fy - Math.max(0, -lift) * 8, 20, 11, '#F7994A', 0, 4);
+    G.scale(f.dir, 1); if (f.spin) G.rotate(f.spin * Math.PI * 2);
+    G.drawImage(im, -dw / 2, -dh + 4, dw, dh);
+  } else if (f.motion === 'swim') {
+    G.rotate(clamp(Math.atan2(f.vy, Math.abs(f.vx) + 1) * 0.5, -0.3, 0.3) * f.dir + wig + (f.spin ? f.spin * Math.PI * 2 : 0));
+    G.scale(f.dir, 1); drawWavy(im, dw, dh, ph, dh * 0.035);
+  } else {
+    const bob = S(ph * 2) * 14; G.translate(0, bob); G.rotate(wig + (f.spin ? f.spin * Math.PI * 2 : 0));
+    const flap = S(ph * (dance ? 16 : 11)) * 0.55, len = Math.min(dw, dh) * 0.55 + 20;
+    drawWing(-dw * 0.08, -dh * 0.18, len, -1, flap); drawWing(dw * 0.08, -dh * 0.18, len, 1, flap);
+    G.scale(f.dir, 1); drawWavy(im, dw, dh, ph * 0.6, dh * 0.02);
+  }
+  G.restore();
+  if (f.happy > 0.4) { heartPath(x, y - (f.motion === 'walk' ? dh : dh / 2) - 30 - f.z, 24); fillStroke('#FF6FA8', 3); }
+}
+function moveFriend(f, dt) {
+  f.ph += dt; f.happy = Math.max(0, f.happy - dt);
+  if (f.enter) {
+    f.enter.t += dt;
+    if (f.enter.t >= tune.enterTime) { f.enter = null; landEffect(f); }
+    return;
+  }
+  if (f.leaving) { f.leaving += dt; return; }
+  if (f.z > 0 || f.vz) { f.vz -= 1800 * dt; f.z += f.vz * dt; if (f.z <= 0) { f.z = 0; f.vz = 0; if (f.motion === 'walk') puff(f.x, f.y, '#E8F5D8'); } }
+  if (f.spin) f.spin = Math.max(0, f.spin - dt * 1.6);
+  const Z = zone(f.motion), sp = speedOf(f.motion);
+  if (f.target) {
+    const dx = f.target.x - f.x, dy = f.target.y - f.y, d = Math.hypot(dx, dy);
+    if (d < 24) { f.target = null; f.happy = 1; f.home = f.y; }
+    else { f.vx = dx / d * sp * tune.comeSpeed; f.vy = dy / d * sp * tune.comeSpeed; }
+  } else {
+    const want = Math.sign(f.vx || 1) * sp;
+    f.vx += (want - f.vx) * 1.2 * dt; f.vy += ((f.home - f.y) * 0.5 - f.vy) * dt;
+    if (rng() < dt * 0.12) f.home = lerp(Z.y0, Z.y1, rng());
+    if (rng() < dt * 0.05) f.vx = -f.vx;
+  }
+  f.x += f.vx * dt; f.y += f.vy * dt;
+  if (f.x < Z.x0) { f.x = Z.x0; f.vx = Math.abs(f.vx); } if (f.x > Z.x1) { f.x = Z.x1; f.vx = -Math.abs(f.vx); }
+  f.y = clamp(f.y, Z.y0, Z.y1);
+  if (Math.abs(f.vx) > 6) f.dir = f.vx > 0 ? 1 : -1;
+  if (f.motion === 'swim' && rng() < dt * 0.9) state.particles.push({ kind: 'bubble', x: f.x + f.dir * 40, y: f.y - 10, vx: 0, vy: -50, life: 1.4, col: '#FFFFFF', r: 5 + rng() * 5, g: 0 });
+}
+function landEffect(f) {
+  const s = scaleOf(f), cy = f.motion === 'walk' ? f.y - f.img.height * s / 2 : f.y;
+  if (f.motion === 'swim') { SFX.splash(); burst(f.x, f.y, ['#FFFFFF', '#BDEBFF', '#7ED3F7'], 22, 260); }
+  else if (f.motion === 'walk') { SFX.boing(); puff(f.x, f.y, '#FFFFFF'); burst(f.x, cy, ['#FFD95A', '#FF8FB8', '#FFFFFF'], 14, 160); }
+  else { SFX.whoosh(); burst(f.x, cy, ['#FFFFFF', '#FFD95A', '#B48CF0'], 18, 120); }
+  events.push({ type: 'landed', motion: f.motion, id: f.id });
+}
+
+// ---- Particles: stars, hearts, bubbles, dust and music notes ----------------------------------
+function burst(x, y, cols, n = 20, up = 200) {
+  for (let i = 0; i < n; i++) {
+    const a = rng() * Math.PI * 2, v = 160 + rng() * 300;
+    state.particles.push({ kind: i % 2 ? 'heart' : 'star', x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - up, life: 0.6 + rng() * 0.6, col: cols[i % cols.length], r: 6 + rng() * 7, g: 800 });
+  }
+}
+function puff(x, y, col) { for (let i = 0; i < 8; i++) state.particles.push({ kind: 'dot', x: x + (rng() - 0.5) * 60, y, vx: (rng() - 0.5) * 120, vy: -40 - rng() * 60, life: 0.5, col, r: 8 + rng() * 6, g: 0 }); }
+function moveParticles(dt) {
+  for (const p of state.particles) { p.life -= dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += p.g * dt; if (p.kind === 'bubble') p.x += S(p.life * 8) * 20 * dt; }
+  state.particles = state.particles.filter(p => p.life > 0);
+}
+function drawParticles() {
+  for (const p of state.particles) {
+    G.globalAlpha = clamp(p.life, 0, 1);
+    if (p.kind === 'star') { starPath(p.x, p.y, p.r * 1.4, p.r * 0.6, p.life * 4); fillStroke(p.col, 2); }
+    else if (p.kind === 'heart') { heartPath(p.x, p.y, p.r * 1.4); fillStroke(p.col, 2); }
+    else if (p.kind === 'bubble') { G.beginPath(); G.arc(p.x, p.y, p.r, 0, Math.PI * 2); G.lineWidth = 2.5; G.strokeStyle = 'rgba(255,255,255,0.85)'; G.stroke(); }
+    else if (p.kind === 'note') { G.save(); G.translate(p.x, p.y); G.rotate(S(p.life * 5) * 0.3); iconNote(0, 0, p.r * 3, p.col); G.restore(); }
+    else ell(p.x, p.y, p.r, p.r * 0.8, p.col);
+  }
+  G.globalAlpha = 1;
+}
+
+// ---- Art shelf, stickers, start over -------------------------------------------------------
+// The art shelf: every art game keeps its finished pictures here (localStorage, this device only),
+// and 나만의 미술관 (my-museum) hangs them. A picture is a small JPEG data URL.
+const ART_KEY = 'six-year.art.v1';
+const ART_MAX = 40; // pictures kept on the shelf; the oldest is dropped (a localStorage size limit, not a game value)
+function artList() { try { const a = JSON.parse(localStorage.getItem(ART_KEY)); return Array.isArray(a) ? a : []; } catch (e) { return []; } }
+function artSave(src, sx, sy, sw, sh, back) {
+  const k = Math.min(1, 420 / Math.max(sw, sh)), c = mk(Math.round(sw * k), Math.round(sh * k));
+  const g = c.getContext('2d'); g.fillStyle = back || '#FFFFFF'; g.fillRect(0, 0, c.width, c.height);
+  g.drawImage(src, sx, sy, sw, sh, 0, 0, c.width, c.height);
+  const id = GAME_ID + '-' + Date.now().toString(36);
+  events.push({ type: 'art', id, w: c.width, h: c.height });
+  if (CHECKED) return id;
+  try {
+    const a = artList(); a.push({ id, game: GAME_ID, t: Date.now(), img: c.toDataURL('image/jpeg', 0.82) });
+    while (a.length > ART_MAX) a.shift();
+    for (;;) { try { localStorage.setItem(ART_KEY, JSON.stringify(a)); break; } catch (e) { if (a.length <= 1) break; a.shift(); } }
+  } catch (e) { /* private mode: the picture is not kept */ }
+  return id;
+}
+/** The sticker on a soft sky card, for the museum. */
+function artOfSticker(st, motion) {
+  const c = mk(480, 360), g = c.getContext('2d');
+  const gr = g.createLinearGradient(0, 0, 0, 360);
+  if (motion === 'swim') { gr.addColorStop(0, '#9BE0FA'); gr.addColorStop(1, '#4AAAE0'); } else if (motion === 'fly') { gr.addColorStop(0, '#9FD8FF'); gr.addColorStop(1, '#E3F6FF'); } else { gr.addColorStop(0, '#E3F6FF'); gr.addColorStop(0.62, '#E3F6FF'); gr.addColorStop(0.62, '#A8DC7E'); gr.addColorStop(1, '#86C85E'); }
+  g.fillStyle = gr; g.fillRect(0, 0, 480, 360);
+  const k = Math.min(400 / st.width, 300 / st.height); g.drawImage(st, 240 - st.width * k / 2, 180 - st.height * k / 2, st.width * k, st.height * k);
+  artSave(c, 0, 0, 480, 360, '#FFFFFF');
+}
+function earnSticker() {
+  save.stickers += 1; persist();
+  state.rewardFull = !!(window.Reward && Reward.earn(GAME_ID, { board: tune.boardSize, total: save.stickers }).full);
+  state.sticker = { k: save.stickers - 1, t: 0 };
+  SFX.fanfare();
+  events.push({ type: 'sticker', stickers: save.stickers, full: state.rewardFull });
+}
+function stickerDots(cx, y, gap = 44, r = 19) {
+  const n = tune.boardSize, have = onBoard(), x0 = cx - (n - 1) * gap / 2;
+  for (let i = 0; i < n; i++) {
+    if (i < have) drawSticker(x0 + i * gap, y, r, save.stickers - have + i);
+    else { G.beginPath(); G.arc(x0 + i * gap, y, r * 0.8, 0, Math.PI * 2); fillStroke('rgba(255,255,255,0.8)', 3, 'rgba(59,63,92,0.25)'); }
+  }
+}
+function drawStickerRow(sy) {
+  const bn = tune.boardSize, have = onBoard(), r = 26, gap = 62, sx0 = W / 2 - (bn - 1) * gap / 2;
+  rr(sx0 - 44, sy - 40, (bn - 1) * gap + 88, 80, 40); fillStroke('#FFF6E0', 5, '#E8C070');
+  for (let i = 0; i < bn; i++) {
+    const x = sx0 + i * gap;
+    G.beginPath(); G.arc(x, sy, r * 0.92, 0, Math.PI * 2); G.setLineDash([6, 6]); fillStroke('rgba(255,255,255,0.8)', 3, 'rgba(59,63,92,0.3)'); G.setLineDash([]);
+    if (i < have - 1 || (i === have - 1 && !state.sticker)) drawSticker(x, sy, r, save.stickers - have + i);
+    else if (i === have - 1) {
+      const k = clamp(state.sticker.t / 0.9, 0, 1), e = ease(k), fx = W / 2 + (x - W / 2) * e, fy = 60 + (sy - 60) * e;
+      G.save(); G.translate(fx, fy); G.rotate((1 - e) * 5); G.scale(1 + (1 - e) * 1.5, 1 + (1 - e) * 1.5); drawSticker(0, 0, r, state.sticker.k); G.restore();
+    }
+  }
+}
+function drawConfirm() { // start over? the stickers that would go, then a big check and a big cross
+  G.fillStyle = 'rgba(30,35,60,0.55)'; G.fillRect(0, 0, W, H);
+  rr(W / 2 - 330, H / 2 - 230, 660, 430, 40); fillStroke('#FFFDF5', 6);
+  const n = Math.min(save.stickers, 5);
+  for (let i = 0; i < n; i++) drawSticker(W / 2 - (n - 1) * 45 + i * 90, H / 2 - 120, 38, i);
+  if (!n) { const R = { x: W / 2 - 52, y: H / 2 - 172, w: 104, h: 104 }; bigButton(R, '#B39DDB'); iconStart(W / 2, H / 2 - 120, 64); }
+  const Y = confirmBtn(0), N = confirmBtn(1);
+  bigButton(Y, '#4DB84A'); iconCheck(Y.x + Y.w / 2, Y.y + Y.h / 2, 80);
+  bigButton(N, '#E8413B'); iconCross(N.x + N.w / 2, N.y + N.h / 2, 70);
+}
+/** Starts over from the very beginning: friends and stickers are cleared, the two sample friends come back. */
+function resetProgress() {
+  save = { stickers: 0, added: 0, seeded: false };
+  if (window.Reward) Reward.reset(GAME_ID);
+  if (!CHECKED) { try { localStorage.removeItem(SAVE_KEY); } catch (e) { /* private mode */ } }
+  state.friends = [];
+  if (CHECKED || !DB.db) seedFriends(); else DB.clear().then(() => seedFriends());
+  events.push({ type: 'reset' });
+}
+
+// ---- State ---------------------------------------------------------------------------------
+function reset() {
+  seed = Number(params.get('seed')) || CONFIG.seed;
+  state = {
+    t: 0, friends: [], particles: [], confirm: false, sticker: null, rewardFull: false, panel: null,
+    cut: null, pending: null, sampleI: 0, dance: 0, saidHello: false, used: false, saidSample: false, lastHi: -9, lastCome: -9, saidBye: false, byeSay: false, marks: [],
+  };
+}
+function toTitle() { scene = 'title'; state.confirm = false; state.t = 0; speak(['title']); }
+function toPlay(lead) {
+  scene = 'play'; state.cut = null; state.pending = null;
+  if (lead) speak(lead);
+  else if (!state.saidHello) { state.saidHello = true; speak(['hello', 'tip']); }
+}
+/** A photo came in (or a sample): cut it and show the scissors. img null: the photo would not open. */
+function startCut(img, w, h, from, key) {
+  let res;
+  try { res = img ? cutPhoto(img, w, h) : { ok: false, why: 'unreadable', photo: null }; } catch (e) { res = { ok: false, why: 'error', photo: null }; }
+  state.used = true;
+  state.cut = { res, t: 0, from, key, failed: !res.ok, snips: 0, spoke: false };
+  state.panel = null; scene = 'cut';
+  speak(res.ok ? ['cutting'] : []);
+  events.push({ type: 'cut', ok: res.ok, why: res.why || '', area: Math.round((res.area || 0) * 1000) / 1000, from, key: key || '' });
+}
+function useSample() {
+  const s = SAMPLES[state.sampleI % SAMPLES.length]; state.sampleI++;
+  SFX.pick(); const p = samplePhoto(s.key); startCut(p, p.width, p.height, 'sample', s.key);
+}
+/** The two friends already playing on the first visit: a crayon fish and a crayon bird. */
+function seedFriends() {
+  if (state.friends.length) return;
+  for (const s of SAMPLES.slice(0, 2)) {
+    const p = samplePhoto(s.key), r = cutPhoto(p, p.width, p.height); if (!r.ok) continue;
+    const f = makeFriend(r.sticker, s.motion, 'seed-' + s.key); state.friends.push(f);
+    if (!CHECKED && DB.db) DB.put({ id: f.id, motion: f.motion, img: r.sticker.toDataURL('image/png'), n: nextId++ });
+  }
+  save.seeded = true; persist();
+}
+/** The kid picked swim, walk or fly: the sticker flies into its place in the world. */
+function chooseMotion(m) {
+  const P = state.pending; if (!P) return;
+  const id = 'f' + Date.now().toString(36) + (nextId++);
+  const f = makeFriend(P.sticker, m, id), k = Math.min(420 / P.sticker.width, (H - 420) / P.sticker.height);
+  f.enter = { t: 0, x0: W / 2, y0: H * 0.42, s0: k };
+  state.friends.push(f);
+  SFX.magic(); speak(['m_' + m, 'go_' + m]);
+  // the world holds tune.maxFriends: the first one to come says goodbye and goes home
+  const live = state.friends.filter(x => !x.leaving);
+  if (live.length > tune.maxFriends) { const old = live[0]; old.leaving = 0.01; SFX.bye(); DB.del(old.id); events.push({ type: 'bye', id: old.id }); if (!state.saidBye) { state.saidBye = true; state.byeSay = true; } }
+  if (!CHECKED && DB.db) DB.put({ id, motion: m, img: P.sticker.toDataURL('image/png'), n: nextId });
+  artOfSticker(P.sticker, m);
+  save.added += 1; persist();
+  const earn = save.added % tune.stickerEvery === 0;
+  events.push({ type: 'friend', motion: m, friends: Math.min(live.length, tune.maxFriends), sticker: earn, from: P.from });
+  toPlay([]); state.t = 0;
+  if (earn) state.panel = { t: -(tune.enterTime + 1.2) };
+}
+
+// ---- The world: tap a friend to make it jump, tap an empty spot to call friends there --------
+function friendAt(t) {
+  const order = drawOrder();
+  for (let i = order.length - 1; i >= 0; i--) {
+    const f = order[i]; if (f.enter || f.leaving || !f.img || !f.img.width) continue;
+    const b = boxOf(f), m = 18; if (t.x >= b.x - m && t.x <= b.x + b.w + m && t.y >= b.y - m && t.y <= b.y + b.h + m) return f;
+  }
+  return null;
+}
+function drawOrder() { // pond, then the meadow from back to front, then the sky
+  const sw = state.friends.filter(f => f.motion === 'swim'), wk = state.friends.filter(f => f.motion === 'walk').sort((a, b) => a.y - b.y), fl = state.friends.filter(f => f.motion === 'fly');
+  return sw.concat(wk, fl);
+}
+function tapWorld(t) {
+  const f = friendAt(t);
+  if (f) {
+    f.vz = tune.jumpPower; f.z = Math.max(f.z, 1); f.spin = 1; f.happy = 1.4; SFX.giggle();
+    burst(t.x, t.y, ['#FF8FB8', '#FFFFFF', '#FFD95A'], 10, 140);
+    if (state.t - state.lastHi > 4) { state.lastHi = state.t; speak(['hi']); }
+    events.push({ type: 'hello', id: f.id, motion: f.motion }); return;
+  }
+  // an empty spot: the friends of that place come over
+  const P = pondRect(), inPond = ((t.x - P.x - P.w / 2) / (P.w / 2)) ** 2 + ((t.y - P.y - P.h / 2) / (P.h / 2)) ** 2 < 1.1;
+  const m = t.y < horizon() ? 'fly' : inPond ? 'swim' : 'walk';
+  let n = 0;
+  for (const g of state.friends) if (g.motion === m && !g.enter && !g.leaving) { const Z = zone(m); g.target = { x: clamp(t.x + (rng() - 0.5) * 120, Z.x0, Z.x1), y: clamp(t.y + (rng() - 0.5) * 60, Z.y0, Z.y1) }; n++; }
+  state.marks.push({ x: t.x, y: t.y, t: 0 }); SFX.call();
+  if (n && state.t - state.lastCome > 5) { state.lastCome = state.t; speak(['come']); }
+  events.push({ type: 'call', motion: m, friends: n });
+}
+function startDance() {
+  if (state.dance > 0) return;
+  state.dance = tune.danceTime; SFX.song(tune.danceTime); speak(['dance']);
+  events.push({ type: 'dance' });
+}
+function updatePlay(dt) {
+  state.t += dt; moveParticles(dt);
+  for (const f of state.friends) moveFriend(f, dt);
+  state.friends = state.friends.filter(f => f.leaving < 1.2);
+  for (const m of state.marks) m.t += dt; state.marks = state.marks.filter(m => m.t < 0.8);
+  if (state.dance > 0) {
+    state.dance -= dt;
+    if (rng() < dt * 6) state.particles.push({ kind: 'note', x: 120 + rng() * (W - 240), y: H - 60, vx: (rng() - 0.5) * 40, vy: -120 - rng() * 60, life: 2.2, col: ['#FF6FA8', '#5BB0F0', '#F7994A', '#B48CF0'][Math.floor(rng() * 4)], r: 12 + rng() * 6, g: 0 });
+  }
+  if (state.byeSay && !state.friends.some(f => f.enter)) { state.byeSay = false; speak(['bye']); }
+  if (state.panel) {
+    state.panel.t += dt;
+    if (state.panel.t >= 0 && !state.panel.earned) { state.panel.earned = true; earnSticker(); speak(['sticker']); burst(W / 2, H / 2 - 120, ['#FFD95A', '#FF8FB8', '#7EC4F5'], 30); }
+    if (state.sticker) state.sticker.t += dt;
+  }
+  if (!state.used && !state.saidSample && state.t > 14) { state.saidSample = true; speak(['sampleTip']); }
+  for (const t of taps) {
+    if (cornerTap(t)) { if (scene !== 'play') return; continue; }
+    if (state.panel && state.panel.t >= 0) {
+      if (inside(t, resultBtn(0))) { SFX.tap(); events.push({ type: 'camera' }); state.panel = null; continue; }
+      if (inside(t, resultBtn(1))) { state.panel = null; SFX.tap(); speak(['again']); }
+      continue;
+    }
+    if (state.panel) continue;
+    if (inside(t, camBtn())) { SFX.tap(); state.used = true; events.push({ type: 'camera' }); continue; }
+    if (inside(t, sampleBtn())) { useSample(); return; }
+    if (inside(t, musicBtn())) { startDance(); continue; }
+    tapWorld(t);
+  }
+  if (pressed('KeyS')) { useSample(); return; }
+  if (pressed('KeyD')) startDance();
+  if (pressed('Enter') && state.panel && state.panel.t >= 0) state.panel = null;
+}
+function drawProgress() { // stars next to the house: friends until the next sticker
+  const done = save.added % tune.stickerEvery;
+  for (let i = 0; i < tune.stickerEvery; i++) { const x = 168 + i * 50, y = 74; starPath(x, y, 21, 9, 0.1); fillStroke(i < done ? '#FFD23F' : 'rgba(255,255,255,0.75)', 3, i < done ? OUT : 'rgba(59,63,92,0.35)'); }
+}
+function drawPlay() {
+  const t = state.t, dance = state.dance > 0;
+  G.drawImage(bg, 0, 0, W, H); drawWorldLive(t);
+  for (const f of drawOrder()) drawFriendAt(f, t, dance);
+  for (const m of state.marks) { G.globalAlpha = 1 - m.t / 0.8; for (const k of [1, 0.6]) { G.beginPath(); G.ellipse(m.x, m.y, 24 + m.t * 120 * k, (24 + m.t * 120 * k) * 0.55, 0, 0, Math.PI * 2); G.lineWidth = 5; G.strokeStyle = '#FFFFFF'; G.stroke(); } G.globalAlpha = 1; }
+  drawParticles();
+  const cb = camBtn(), sb = sampleBtn(), mb = musicBtn();
+  G.save(); if (!state.used && t > 2) pulseAt(cb, 1 + S(t * 5) * 0.05); bigButton(cb, '#FF8FB8'); iconCamera(cb.x + cb.w / 2, cb.y + cb.h / 2 + 2, 118); G.restore();
+  bigButton(sb, '#FFE7A8'); iconSample(sb.x + sb.w / 2, sb.y + sb.h / 2 + 2, 108);
+  G.save(); if (dance) pulseAt(mb, 1 + S(t * 12) * 0.06); bigButton(mb, '#B48CF0'); iconNote(mb.x + mb.w / 2, mb.y + mb.h / 2, 64); G.restore();
+  drawCorner(); drawProgress();
+  if (state.panel && state.panel.t >= 0) {
+    const k = ease(clamp(state.panel.t / 0.5, 0, 1));
+    G.fillStyle = `rgba(20,40,80,${0.45 * k})`; G.fillRect(0, 0, W, H);
+    const last = state.friends.filter(f => !f.leaving && f.img && f.img.width).slice(-3);
+    last.forEach((f, i) => {
+      const x = W / 2 + (i - (last.length - 1) / 2) * 280, y = H / 2 - 120;
+      G.save(); G.globalAlpha = k; ell(x, y, 120, 110, 'rgba(255,255,255,0.9)', 0, 5, '#7EC4F5');
+      const im = f.img, s = Math.min(200 / im.width, 180 / im.height); G.translate(x, y + S(state.t * 3 + i) * 6); G.drawImage(im, -im.width * s / 2, -im.height * s / 2, im.width * s, im.height * s); G.restore();
+    });
+    drawStickerRow(H - 214);
+    const A = resultBtn(0), B = resultBtn(1);
+    bigButton(A, '#FF8FB8'); iconCamera(A.x + A.w / 2, A.y + A.h / 2 + 4, 110);
+    bigButton(B, '#4DB84A'); iconCheck(B.x + B.w / 2, B.y + B.h / 2, 80);
+  }
+}
+
+// ---- The scissors: the photo, a cut going round the drawing, then the paper fading away ------
+function photoBox(res) { const bw = 820, bh = H - 370, k = Math.min(bw / res.pw, bh / res.ph); return { k, x: W / 2 - res.pw * k / 2, y: 150 + (bh - res.ph * k) / 2, w: res.pw * k, h: res.ph * k }; }
+function iconScissors(x, y, s, a) {
+  G.save(); G.translate(x, y); G.rotate(a);
+  for (const d of [-1, 1]) { G.save(); G.rotate(d * 0.25); rrp(-s * 0.05, -s * 0.5, s * 0.1, s * 0.5, s * 0.05, '#D8DEEA', 3); G.restore(); }
+  line([0, 0, -s * 0.12, s * 0.08], s * 0.07, '#FF6FA8'); line([0, 0, s * 0.12, s * 0.08], s * 0.07, '#FF6FA8');
+  ell(-s * 0.16, s * 0.18, s * 0.13, s * 0.13, null, 0, s * 0.07, '#FF6FA8'); ell(s * 0.16, s * 0.18, s * 0.13, s * 0.13, null, 0, s * 0.07, '#FF6FA8');
+  ell(0, 0, s * 0.04, s * 0.04, OUT);
+  G.restore();
+}
+function updateCut(dt) {
+  const C = state.cut; C.t += dt; moveParticles(dt);
+  const res = C.res, T = tune.cutTime;
+  if (res.ok) {
+    const k = C.t / T, n = Math.floor(clamp(k / 0.5, 0, 1) * 12);
+    if (n > C.snips) { C.snips = n; SFX.snip(); }
+    if (k >= 0.5 && !C.spoke) { C.spoke = true; SFX.magic(); const B = photoBox(res); burst(B.x + (res.bx + res.crop.width / 2) * B.k, B.y + (res.by + res.crop.height / 2) * B.k, ['#FFD95A', '#FFFFFF', '#FF8FB8'], 24, 120); }
+    if (C.t >= T) { state.pending = { sticker: res.sticker, from: C.from, key: C.key }; scene = 'choose'; state.t = 0; speak(['wow', 'how']); events.push({ type: 'choose' }); return; }
+  } else if (C.t > 1 && !C.spoke) { C.spoke = true; speak(['oops']); }
+  for (const t of taps) {
+    if (cornerTap(t)) return;
+    if (C.failed && C.t > 1) {
+      if (inside(t, oopsBtn(0))) { SFX.tap(); events.push({ type: 'camera' }); continue; }
+      if (inside(t, oopsBtn(1))) { useSample(); return; }
+    }
+  }
+  if (C.failed && C.t > 1 && pressed('KeyS')) useSample();
+}
+function drawCut() {
+  const C = state.cut, res = C.res, T = tune.cutTime;
+  G.drawImage(bg, 0, 0, W, H); G.fillStyle = 'rgba(255,253,245,0.7)'; G.fillRect(0, 0, W, H);
+  if (res.photo) {
+    const B = photoBox(res), k = C.t / T;
+    shadowRR(B.x - 16, B.y - 16, B.w + 32, B.h + 32, 18, 0.2); rrp(B.x - 16, B.y - 16, B.w + 32, B.h + 32, 18, '#FFFFFF', 5);
+    const fade = res.ok ? 1 - clamp((k - 0.5) / 0.35, 0, 1) : 1;
+    G.save(); G.globalAlpha = fade; G.drawImage(res.photo, B.x, B.y, B.w, B.h); G.restore();
+    if (res.ok) {
+      if (k >= 0.5) {
+        const lift = ease(clamp((k - 0.5) / 0.4, 0, 1)), cx = B.x + (res.bx + res.crop.width / 2) * B.k, cy = B.y + (res.by + res.crop.height / 2) * B.k;
+        G.save(); G.translate(cx, cy - lift * 10); G.scale(1 + lift * 0.08, 1 + lift * 0.08); G.shadowColor = 'rgba(40,50,80,0.35)'; G.shadowBlur = 16 * lift; G.shadowOffsetY = 8 * lift;
+        G.drawImage(res.crop, -res.crop.width * B.k / 2, -res.crop.height * B.k / 2, res.crop.width * B.k, res.crop.height * B.k); G.restore();
+      } else {
+        const ka = clamp(k / 0.5, 0, 1), pts = res.contour, n = Math.max(1, Math.floor(ka * pts.length));
+        G.beginPath(); for (let i = 0; i <= n && i < pts.length; i++) { const p = pts[i]; i ? G.lineTo(B.x + p[0] * B.k, B.y + p[1] * B.k) : G.moveTo(B.x + p[0] * B.k, B.y + p[1] * B.k); }
+        G.setLineDash([14, 10]); G.lineWidth = 6; G.strokeStyle = '#FF6FA8'; G.lineCap = 'round'; G.stroke(); G.setLineDash([]);
+        const p = pts[Math.min(n, pts.length - 1)], q = pts[Math.min(n + 1, pts.length - 1)];
+        iconScissors(B.x + p[0] * B.k, B.y + p[1] * B.k, 90, Math.atan2(q[1] - p[1], q[0] - p[0]) + Math.PI / 2 + S(C.t * 20) * 0.15);
+      }
+    } else {
+      G.fillStyle = 'rgba(255,255,255,0.45)'; G.fillRect(B.x, B.y, B.w, B.h);
+    }
+  }
+  if (C.failed) {
+    const cx = W / 2, cy = res.photo ? H / 2 - 60 : H / 2 - 80;
+    ell(cx, cy, 90, 90, '#7FC8F0', 0, 6, shade('#7FC8F0')); iconMagnifier(cx, cy, 120);
+    if (C.t > 1) {
+      const A = oopsBtn(0), Bt = oopsBtn(1);
+      G.save(); pulseAt(A, 1 + S(C.t * 5) * 0.04); bigButton(A, '#FF8FB8'); iconCamera(A.x + A.w / 2, A.y + A.h / 2 + 2, 116); G.restore();
+      bigButton(Bt, '#FFE7A8'); iconSample(Bt.x + Bt.w / 2, Bt.y + Bt.h / 2 + 2, 110);
+    }
+  }
+  drawParticles(); drawCorner();
+}
+
+// ---- How should it move? -----------------------------------------------------------------------
+const MOTION_COL = { swim: '#3FA9F5', walk: '#5CC45A', fly: '#F7A440' };
+// Turn around: the drawing moves facing the way it was drawn when it goes right; a drawing that
+// faces left is turned round here, so it never swims backwards.
+const flipBtn = () => ({ x: W / 2 + 290, y: Math.round(H * 0.42) - 64, w: 128, h: 128 });
+const FLIP_TIME = 0.35; // seconds the drawing takes to turn over (a look, not a game value)
+function flipCanvas(im) { const c = mk(im.width, im.height), g = c.getContext('2d'); g.translate(im.width, 0); g.scale(-1, 1); g.drawImage(im, 0, 0); return c; }
+function iconTurn(cx, cy, s) { // two arrows, one each way
+  for (const d of [-1, 1]) {
+    G.beginPath(); G.arc(cx, cy, s * 0.3, d < 0 ? Math.PI * 1.1 : Math.PI * 0.1, d < 0 ? Math.PI * 1.9 : Math.PI * 0.9); G.lineWidth = s * 0.11; G.strokeStyle = '#fff'; G.lineCap = 'round'; G.stroke();
+    const a = d < 0 ? Math.PI * 1.9 : Math.PI * 0.9, ex = cx + Math.cos(a) * s * 0.3, ey = cy + Math.sin(a) * s * 0.3;
+    poly([ex + d * s * 0.02, ey - d * s * 0.17, ex + d * s * 0.16, ey + d * s * 0.04, ex - d * s * 0.14, ey + d * s * 0.06], '#fff');
+  }
+}
+function turnDrawing() {
+  const P = state.pending; if (!P || P.flipT !== undefined) return;
+  P.flipT = 0; SFX.whoosh(); events.push({ type: 'turn' });
+}
+function updateChoose(dt) {
+  state.t += dt; moveParticles(dt);
+  for (const f of state.friends) moveFriend(f, dt);
+  const P = state.pending;
+  if (P.flipT !== undefined) { P.flipT += dt; if (P.flipT >= FLIP_TIME) { P.sticker = flipCanvas(P.sticker); P.flipT = undefined; } }
+  if (rng() < dt * 5) { const a = rng() * Math.PI * 2; state.particles.push({ kind: 'star', x: W / 2 + Math.cos(a) * 260, y: H * 0.4 + Math.sin(a) * 180, vx: 0, vy: -30, life: 0.8, col: '#FFD95A', r: 7, g: 0 }); }
+  for (const t of taps) {
+    if (cornerTap(t)) return;
+    const i = MOTIONS.findIndex((_, j) => inside(t, motionBtn(j)));
+    if (i >= 0) { if (P.flipT !== undefined) { P.sticker = flipCanvas(P.sticker); P.flipT = undefined; } chooseMotion(MOTIONS[i]); return; }
+    if (inside(t, flipBtn())) { turnDrawing(); continue; }
+    if (inside(t, camBtn())) { SFX.tap(); events.push({ type: 'camera' }); }
+  }
+  if (pressed('KeyT')) turnDrawing();
+  for (let n = 1; n <= 3; n++) if (pressed('Digit' + n)) { chooseMotion(MOTIONS[n - 1]); return; }
+  if (pressed('Enter')) chooseMotion('swim');
+}
+function drawChoose() {
+  const t = state.t, P = state.pending;
+  G.drawImage(bg, 0, 0, W, H); drawWorldLive(t);
+  for (const f of drawOrder()) drawFriendAt(f, t, false);
+  G.fillStyle = 'rgba(255,253,245,0.72)'; G.fillRect(0, 0, W, H);
+  const im = P.sticker, k = Math.min(440 / im.width, (H - 420) / im.height), cx = W / 2, cy = H * 0.42 + S(t * 2.4) * 10;
+  ell(cx, H * 0.42, im.width * k * 0.62 + 30, im.height * k * 0.62 + 20, 'rgba(255,236,150,0.55)');
+  const turn = P.flipT !== undefined ? Math.cos(Math.PI * clamp(P.flipT / FLIP_TIME, 0, 1)) : 1;
+  G.save(); G.translate(cx, cy); G.rotate(S(t * 1.7) * 0.04); G.scale(turn, 1); G.drawImage(im, -im.width * k / 2, -im.height * k / 2, im.width * k, im.height * k); G.restore();
+  const fb = flipBtn(); bigButton(fb, '#B48CF0'); iconTurn(fb.x + fb.w / 2, fb.y + fb.h / 2, 110);
+  MOTIONS.forEach((m, i) => {
+    const R = motionBtn(i); G.save(); if (t > 3) pulseAt(R, 1 + S(t * 4 + i * 1.2) * 0.03); bigButton(R, MOTION_COL[m]);
+    const ix = R.x + R.w / 2, iy = R.y + R.h / 2 + 2;
+    if (m === 'swim') iconWaves(ix, iy + 10, 150); else if (m === 'walk') iconFeet(ix, iy, 150); else iconWings(ix, iy, 160);
+    G.restore();
+  });
+  const cb = camBtn(); bigButton(cb, '#FF8FB8'); iconCamera(cb.x + cb.w / 2, cb.y + cb.h / 2 + 2, 118);
+  drawParticles(); drawCorner();
+}
+
+// ---- Title -----------------------------------------------------------------------------------------
+function titleLetters(lines, cx, y0, size, t) {
+  const cols = ['#FF6FA8', '#B48CF0', '#5BB0F0', '#F7994A', '#4CB848', '#E8B800', '#F0566A'];
+  let ci = 0;
+  lines.forEach((ln, r) => {
+    G.font = `bold ${size}px ${FONT}`;
+    const chars = [...ln], widths = chars.map(c => G.measureText(c).width), total = widths.reduce((a, c) => a + c, 0);
+    let x = cx - total / 2; const y = y0 + r * (size + 18);
+    chars.forEach((c, i) => { if (c !== ' ') text(c, x + widths[i] / 2, y + S(t * 3 + ci * 0.6) * 5, size, cols[ci++ % cols.length], 'center', '#FFFFFF'); x += widths[i]; });
+  });
+}
+let titlePhoto = null;
+function updateTitle(dt) {
+  state.t += dt; moveParticles(dt);
+  for (const t of taps) {
+    if (state.confirm) {
+      if (inside(t, confirmBtn(0))) { state.confirm = false; resetProgress(); SFX.fanfare(); speak(['resetDone']); }
+      else if (inside(t, confirmBtn(1))) { state.confirm = false; SFX.tap(); stopVoice(); }
+      continue;
+    }
+    if (cornerTap(t)) continue;
+    if (inside(t, resetBtn())) { SFX.tap(); state.confirm = true; speak(['resetAsk']); continue; }
+    if (inside(t, startBtn())) { SFX.tap(); toPlay(); return; }
+  }
+  if (!state.confirm && (pressed('Enter') || pressed('Space'))) toPlay();
+}
+function drawTitle() {
+  G.drawImage(bg, 0, 0, W, H);
+  const R = { x: 60, y: 150, w: 540, h: H - 180 }, t = state.t;
+  rr(R.x - 8, R.y - 8, R.w + 16, R.h + 16, 34); fillStroke('#FF8FB8', 6, shade('#FF8FB8', 0.8));
+  G.save(); rr(R.x, R.y, R.w, R.h, 28); G.clip();
+  // the panel: a crop of the world, a crayon photo on the left, and the same drawing alive
+  const sw = R.w / R.h * H; G.drawImage(bg, (W * 0.62 - sw / 2) * bgR, 0, sw * bgR, H * bgR, R.x, R.y, R.w, R.h);
+  if (!titlePhoto) titlePhoto = samplePhoto('fish');
+  G.save(); G.translate(R.x + 150, R.y + R.h - 150); G.rotate(-0.12); rrp(-118, -92, 236, 190, 10, '#FFFFFF', 4); G.drawImage(titlePhoto, -106, -80, 212, 159); G.restore();
+  G.save(); G.setLineDash([12, 10]); G.lineWidth = 7; G.strokeStyle = '#FF6FA8'; G.lineCap = 'round';
+  G.beginPath(); G.moveTo(R.x + 250, R.y + R.h - 240); G.quadraticCurveTo(R.x + 300, R.y + R.h * 0.4, R.x + 360, R.y + R.h * 0.42); G.stroke(); G.setLineDash([]); G.restore();
+  starPath(R.x + 372, R.y + R.h * 0.42, 22, 10, t); fillStroke('#FFD95A', 3);
+  for (const f of state.friends.slice(0, 2)) {
+    if (!f.img || !f.img.width) continue;
+    const s = (f.motion === 'fly' ? 150 : 190) / Math.max(f.img.width, f.img.height), dw = f.img.width * s, dh = f.img.height * s;
+    const x = R.x + (f.motion === 'fly' ? 170 + S(t * 0.6) * 60 : 400 + S(t * 0.5) * 50), y = R.y + (f.motion === 'fly' ? 120 : R.h * 0.62) + S(t * 1.4) * 10;
+    G.save(); G.translate(x, y); const dir = f.motion === 'fly' ? (Math.cos(t * 0.6) > 0 ? 1 : -1) : (Math.cos(t * 0.5) > 0 ? 1 : -1);
+    if (f.motion === 'fly') { const fl = S(t * 11) * 0.55, len = Math.min(dw, dh) * 0.55 + 20; drawWing(-dw * 0.08, -dh * 0.18, len, -1, fl); drawWing(dw * 0.08, -dh * 0.18, len, 1, fl); }
+    G.scale(dir, 1); drawWavy(f.img, dw, dh, t + f.ph, dh * 0.03); G.restore();
+  }
+  G.restore();
+  const size = LANG === 'en' ? 78 : 76;
+  titleLetters(LANG === 'en' ? ['My Drawing', 'Comes Alive'] : ['종이 그림이', '살아나요'], 948, Math.max(196, H * 0.23), size, t);
+  const sb = startBtn(); bigButton(sb, '#FF8FB8'); iconPlay(sb.x + sb.w / 2, sb.y + sb.h / 2, 96);
+  stickerDots(sb.x + sb.w / 2, sb.y - 34);
+  drawCorner();
+  const rb = resetBtn(); bigButton(rb, '#B39DDB'); iconStart(rb.x + rb.w / 2, rb.y + rb.h / 2, 64);
+  drawParticles();
+  if (state.confirm) drawConfirm();
+}
+
+const scenes = {
+  title: { update: updateTitle, draw: drawTitle },
+  play: { update: updatePlay, draw: drawPlay },
+  cut: { update: updateCut, draw: drawCut },
+  choose: { update: updateChoose, draw: drawChoose },
+  figures: { // every sample photo, its cut, and the buttons, for the outline check
+    update(dt) { state.t += dt; },
+    draw() {
+      G.fillStyle = '#F4F7FB'; G.fillRect(0, 0, W, H);
+      if (!state.figs) state.figs = SAMPLES.map(s => { const p = samplePhoto(s.key); return { p, r: cutPhoto(p, p.width, p.height) }; });
+      state.figs.forEach((f, i) => {
+        const x = 30 + i * 205;
+        G.drawImage(f.p, x, 30, 190, 142);
+        if (f.r.ok) { const k = Math.min(190 / f.r.sticker.width, 170 / f.r.sticker.height); G.drawImage(f.r.sticker, x, 190, f.r.sticker.width * k, f.r.sticker.height * k); }
+      });
+      const icons = [[iconCamera, '#FF8FB8'], [iconSample, '#FFE7A8'], [iconNote, '#B48CF0'], [iconWaves, '#3FA9F5'], [iconFeet, '#5CC45A'], [iconWings, '#F7A440'], [iconMagnifier, '#7FC8F0']];
+      icons.forEach(([fn, c], i) => { const R = { x: 30 + i * 175, y: 400, w: 150, h: 130 }; bigButton(R, c); fn(R.x + R.w / 2, R.y + R.h / 2, 110); });
+      drawSticker(80, H - 90, 50, 0); drawSticker(200, H - 90, 50, 1); iconScissors(320, H - 90, 100, 0.3);
+    },
+  },
+};
+
+// ---- Loop: fixed step, frame time clamped ---------------------------------------------
+function step() {
+  if (pressed('KeyM')) { setMuted(!muted); hit.delete('KeyM'); }
+  scenes[scene].update(STEP); hit.clear(); taps.length = 0;
+}
+let last, acc = 0, ALPHA = 1; // ALPHA: how far the frame is between the last two steps
+function tick() {
+  const now = clock.now();
+  acc += Math.min(now - last, 0.25); last = now; // a stall never fast-forwards the game
+  while (acc >= STEP) { step(); acc -= STEP; }
+  ALPHA = acc / STEP;
+  drawFrame();
+}
+function drawFrame() { G = ctx; scenes[scene].draw(); }
+function frame() { tick(); requestAnimationFrame(frame); }
+// A headless browser on a time budget runs timers but almost no animation frames: a timer
+// ticks when no frame has come for 100 ms on a visible page; a hidden tab stays paused.
+function timer() { if (document.visibilityState === 'visible' && clock.now() - last > 0.1) tick(); }
+
+// ---- What a check can read and drive (?manual=1 stops the loop; players never see it) ----
+window.game = {
+  get scene() { return scene; },
+  get state() { return state; },
+  press(code) { hit.add(code); },
+  hold(code, on) { on ? down.add(code) : down.delete(code); },
+  tap(x, y) { taps.push({ x, y }); },
+  /** Checks: feed a picture in as if the camera took it. */
+  photo(src) { startCut(src, src.width, src.height, 'camera'); },
+  get events() { return events; }, // the loop steps; a check empties it
+  step(n = 1, draw = true, alpha = 1) {
+    for (let i = 0; i < n; i++) step();
+    if (draw) { ALPHA = alpha; drawFrame(); }
+  },
+};
+
+/** The friends kept on this device come back (their stickers load as images). */
+function loadFriends() {
+  DB.open().then(db => {
+    if (!db) { seedFriends(); return; }
+    DB.all().then(list => {
+      list = (list || []).filter(r => r && r.img && r.motion).sort((a, b) => (a.n || 0) - (b.n || 0));
+      if (!list.length) { if (!state.friends.length) seedFriends(); return; }
+      nextId = Math.max(nextId, ...list.map(r => (r.n || 0) + 1));
+      for (const r of list) {
+        const im = new Image(), f = makeFriend(null, r.motion, r.id);
+        im.onload = () => { f.img = im; }; im.src = r.img;
+        state.friends.push(f);
+      }
+    });
+  });
+}
+
+addEventListener('resize', fit);
+reset(); fit();
+scene = params.get('scene') || 'title';
+if (CHECKED || params.get('fill')) seedFriends(); else loadFriends();
+if (params.get('fill')) { // ?fill=8: that many more sample friends besides the first two
+  for (let i = 0; i < Number(params.get('fill')); i++) { const s = SAMPLES[(i + 2) % SAMPLES.length], p = samplePhoto(s.key), r = cutPhoto(p, p.width, p.height); if (r.ok) state.friends.push(makeFriend(r.sticker, i % 2 ? s.motion : MOTIONS[i % 3], 'fill' + i)); }
+}
+if (scene === 'cut' || scene === 'choose') { // ?scene=cut&sample=2&t=1.2 · ?scene=choose&sample=bird · ?scene=cut&sample=none: the try-again screen
+  const key = params.get('sample') || 'fish', p = samplePhoto(key);
+  startCut(p, p.width, p.height, 'sample', key);
+  if (params.get('scene') === 'choose' && state.cut.res.ok) { state.pending = { sticker: state.cut.res.sticker, from: 'sample', key }; scene = 'choose'; }
+  else if (params.get('t')) state.cut.t = Number(params.get('t'));
+}
+if (scene === 'play' && params.get('panel')) { state.panel = { t: 1.5, earned: true }; save.stickers = 2; save.added = 3; state.sticker = { k: 1, t: 2 }; }
+if (scene === 'play' && params.get('dance')) startDance();
+if (scene === 'play') state.saidHello = true;
+last = clock.now();
+if (params.get('manual') === '1') drawFrame();
+else { requestAnimationFrame(frame); setInterval(timer, 50); }
+</script>
+<script>
+// Full screen: the first tap on this page hides the browser bars (from the home screen it is full already).
+// pointerup, not pointerdown: a touch counts as a user gesture only when it ends.
+(function () {
+  var d = document, el = d.documentElement, req = el.requestFullscreen || el.webkitRequestFullscreen;
+  if (!req || matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches || navigator.standalone) return;
+  // Not on a camera tap: asking for full screen would use up the tap the camera needs to open.
+  function go() {
+    if (window.CAM_TAP) return;
+    d.removeEventListener('pointerup', go, true);
+    if (d.fullscreenElement || d.webkitFullscreenElement) return;
+    try { var p = req.call(el, { navigationUI: 'hide' }); if (p && p.catch) p.catch(function () {}); } catch (e) { /* not allowed here: stay as is */ }
+  }
+  d.addEventListener('pointerup', go, true);
+})();
+</script>
+</body>
+</html>

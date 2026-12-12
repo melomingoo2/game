@@ -1,0 +1,977 @@
+<!doctype html>
+<!-- PROTOTYPE - NOT FOR PRODUCTION -->
+<!-- Question: 만 6세가 카드를 미리 순서대로 짜는 일을 즐기고 틀린 곳을 찾아 고칠 수 있는가? -->
+<!-- Date: 2026-12-11 -->
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#CDEBFA">
+<meta name="title-en" content="Robo Steps">
+<title>뚜벅뚜벅 로봇</title>
+<style>
+  html, body {
+    margin: 0; height: 100%; background: #CDEBFA; overflow: hidden;
+    touch-action: none; user-select: none; -webkit-user-select: none;
+    -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
+    overscroll-behavior: none;
+  }
+  #wrap {
+    position: fixed;
+    top: env(safe-area-inset-top, 0px); bottom: env(safe-area-inset-bottom, 0px);
+    left: env(safe-area-inset-left, 0px); right: env(safe-area-inset-right, 0px);
+    display: flex; align-items: center; justify-content: center;
+  }
+  canvas { display: block; touch-action: none; }
+  #rotate {
+    display: none; position: fixed; inset: 0; z-index: 10; background: #CDEBFA;
+    flex-direction: column; align-items: center; justify-content: center; gap: 24px;
+    font: bold 40px "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif; color: #3B3F5C;
+  }
+  @media (orientation: portrait) { #rotate { display: flex; } }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="game"></canvas></div>
+<div id="rotate">
+  <svg width="220" height="180" viewBox="0 0 220 180" aria-hidden="true">
+    <rect x="70" y="10" width="80" height="140" rx="14" fill="#fff" stroke="#3B3F5C" stroke-width="6" opacity="0.45"/>
+    <rect x="40" y="60" width="140" height="80" rx="14" fill="#5AA9E6" stroke="#3B3F5C" stroke-width="6"/>
+    <path d="M160 30 q40 10 36 50" fill="none" stroke="#3B3F5C" stroke-width="6" stroke-linecap="round"/>
+    <path d="M184 70 l12 12 l10 -16" fill="none" stroke="#3B3F5C" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+  <div>가로로 돌려 주세요</div>
+</div>
+<script>
+// Language for the whole six-year service: picked on the hub and kept in localStorage
+// ('six-year.lang'); ?lang=ko or ?lang=en in the address picks it too, and is kept.
+window.LANG = (function () {
+  var q = new URLSearchParams(location.search).get('lang'), l = null;
+  try { if (q === 'ko' || q === 'en') localStorage.setItem('six-year.lang', q); l = localStorage.getItem('six-year.lang'); } catch (e) { l = q; }
+  return l === 'en' ? 'en' : 'ko';
+})();
+document.documentElement.lang = window.LANG;
+</script>
+<script src="config.js"></script>
+<script>document.write('<script src="' + (window.LANG === 'en' ? 'voice.en.js' : 'voice.js') + '"><\/script>');</script>
+<script>
+'use strict';
+// 뚜벅뚜벅 로봇 (Robo Steps): a first coding game for ~6-year-olds. Put arrow cards in a row,
+// press go, and the robot walks them one by one to the carrot. A wrong card stops the robot where
+// it went wrong; it pops back to the start with the cards kept, so the child fixes the plan.
+const LANG = window.LANG; // 'ko' or 'en'
+if (LANG === 'en') document.querySelector('#rotate div').textContent = 'Please turn sideways';
+
+// ---- Built to be checked ----------------------------------------------------------------
+const params = new URLSearchParams(location.search);
+const tune = new Proxy({}, { get: (_, k) => CONFIG[k].value }); // live: tune.stepTime is CONFIG.stepTime.value
+const STEP = 1 / 60;            // simulation step in seconds; motion is per second, never per frame
+let W = 1280, H = 720;          // logical size: W fixed, H follows the screen (720 at 16:9, 800 at 16:10, 960 at 4:3)
+const FONT = '"Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif';
+const TITLE = LANG === 'en' ? 'Robo Steps' : '뚜벅뚜벅 로봇';
+const HUB_URL = '../index.html'; // the hub page: six-year/index.html, one folder up from six-year/<name>/
+const SAVE_KEY = 'robot-path.v1';
+const clock = window.GAME_CLOCK || { now: () => performance.now() / 1000 }; // a check may inject one
+const CHEAP = params.get('render') === 'cheap';
+const CHECKED = !!(window.GAME_CLOCK || navigator.webdriver); // a check: fresh save so runs repeat
+let seed;
+function rng() { // mulberry32; every gameplay random call reads this, never Math.random
+  seed = (seed + 0x6D2B79F5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), seed | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const ease = k => k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+const events = []; // window.game.events: anything the game wants a run to see
+const LEVELS = window.LEVELS;
+const DIRS = { u: [0, -1], d: [0, 1], l: [-1, 0], r: [1, 0] };
+const DIR_COL = { u: '#4DB84A', d: '#F2994A', l: '#9B6BDE', r: '#2F9BE0', x2: '#F2B630' };
+const REWARDS = 6; // rw1..rw6 in voice.js: the reward lines for a full sticker board
+
+// ---- Screen ---------------------------------------------------------------------------
+const wrap = document.getElementById('wrap');
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+let G = ctx; // the context the drawing helpers use: ctx, or a layer's while it is made
+let bg = null; // sky, hills and the card shelf, drawn once per size
+function fit() { // fills the safe area at 4:3, 16:10 or 16:9
+  const aw = wrap.clientWidth || innerWidth, ah = wrap.clientHeight || innerHeight;
+  H = Math.round(Math.min(960, Math.max(720, W * ah / aw)));
+  const k = Math.min(aw / W, ah / H);
+  const r = Math.min(k * (devicePixelRatio || 1), 2.5);
+  canvas.width = Math.round(W * r); canvas.height = Math.round(H * r);
+  canvas.style.width = Math.round(W * k) + 'px'; canvas.style.height = Math.round(H * k) + 'px';
+  ctx.setTransform(r, 0, 0, r, 0, 0); ctx.imageSmoothingEnabled = true;
+  const c = document.createElement('canvas'); c.width = canvas.width; c.height = canvas.height;
+  const g = c.getContext('2d'); g.setTransform(r, 0, 0, r, 0, 0); G = g; drawBackground(); G = ctx; bg = c;
+}
+const OUT = '#3B3F5C'; // outline colour of every figure
+function text(s, x, y, size, c, align = 'center', outline = null) {
+  G.font = `bold ${size}px ${FONT}`; G.textAlign = align; G.textBaseline = 'middle';
+  if (outline) { G.lineJoin = 'round'; G.lineWidth = size * 0.2; G.strokeStyle = outline; G.strokeText(s, x, y); }
+  G.fillStyle = c; G.fillText(s, x, y);
+}
+function rr(x, y, w, h, r) { // rounded rect path (no ctx.roundRect: older iPads)
+  r = Math.min(r, w / 2, h / 2);
+  G.beginPath(); G.moveTo(x + r, y);
+  G.arcTo(x + w, y, x + w, y + h, r); G.arcTo(x + w, y + h, x, y + h, r);
+  G.arcTo(x, y + h, x, y, r); G.arcTo(x, y, x + w, y, r); G.closePath();
+}
+function fillStroke(col, lw = 0, stroke = OUT) {
+  if (col) { G.fillStyle = col; G.fill(); }
+  if (lw) { G.lineWidth = lw; G.strokeStyle = stroke; G.lineJoin = 'round'; G.stroke(); }
+}
+function ell(x, y, rx, ry, col, rot = 0, lw = 0, stroke = OUT) { G.beginPath(); G.ellipse(x, y, Math.abs(rx), Math.abs(ry), rot, 0, Math.PI * 2); fillStroke(col, lw, stroke); }
+function poly(pts, col, lw = 0, stroke = OUT) {
+  G.beginPath(); G.moveTo(pts[0], pts[1]);
+  for (let i = 2; i < pts.length; i += 2) G.lineTo(pts[i], pts[i + 1]);
+  G.closePath(); fillStroke(col, lw, stroke);
+}
+function line(pts, lw, col) {
+  G.beginPath(); G.moveTo(pts[0], pts[1]);
+  for (let i = 2; i < pts.length; i += 2) G.lineTo(pts[i], pts[i + 1]);
+  G.lineWidth = lw; G.strokeStyle = col; G.lineCap = 'round'; G.lineJoin = 'round'; G.stroke();
+}
+function starPath(x, y, R, r, rot = 0, n = 5) {
+  G.beginPath();
+  for (let i = 0; i < n * 2; i++) {
+    const a = rot - Math.PI / 2 + i * Math.PI / n, d = i % 2 ? r : R;
+    G.lineTo(x + Math.cos(a) * d, y + Math.sin(a) * d);
+  }
+  G.closePath();
+}
+function heartPath(x, y, s) {
+  G.beginPath(); G.moveTo(x, y + s * 0.35);
+  G.bezierCurveTo(x - s * 0.9, y - s * 0.2, x - s * 0.45, y - s * 0.85, x, y - s * 0.38);
+  G.bezierCurveTo(x + s * 0.45, y - s * 0.85, x + s * 0.9, y - s * 0.2, x, y + s * 0.35); G.closePath();
+}
+function shade(hex, f = 0.75) { const n = parseInt(hex.slice(1), 16); return '#' + [n >> 16, (n >> 8) & 255, n & 255].map(v => Math.round(v * f).toString(16).padStart(2, '0')).join(''); }
+/** Splits a line into rows that fit width w at the given size (breaks at spaces). */
+function wrapText(s, w, size) {
+  G.font = `bold ${size}px ${FONT}`;
+  const words = s.split(' '), rows = []; let cur = '';
+  for (const wd of words) { const t = cur ? cur + ' ' + wd : wd; if (G.measureText(t).width > w && cur) { rows.push(cur); cur = wd; } else cur = t; }
+  if (cur) rows.push(cur);
+  return rows;
+}
+
+// ---- Layout (logical px) ----------------------------------------------------------------
+const homeBtn = () => ({ x: 24, y: 22, w: 104, h: 104 });
+const muteBtn = () => ({ x: W - 128, y: 22, w: 104, h: 104 });
+const resetBtn = () => ({ x: W - 256, y: 22, w: 104, h: 104 });
+const inside = (t, R) => t.x >= R.x && t.x <= R.x + R.w && t.y >= R.y && t.y <= R.y + R.h;
+/** The board: as big as fits the left part of the screen, centred there. */
+function boardGeo(li = state.li) {
+  const L = LEVELS[li], aw = 640, ah = H - 190;
+  const cell = Math.floor(Math.min(aw / L.cols, ah / L.rows, 118));
+  const bw = cell * L.cols, bh = cell * L.rows;
+  return { x: 40 + (aw - bw) / 2, y: 150 + (ah - bh) / 2, cell, cols: L.cols, rows: L.rows, w: bw, h: bh };
+}
+const cellCenter = (g, c, r) => ({ x: g.x + (c + 0.5) * g.cell, y: g.y + (r + 0.5) * g.cell });
+const slotRect = i => ({ x: 716 + (i % 5) * 104, y: 150 + Math.floor(i / 5) * 104, w: 96, h: 96 });
+function paletteKeys() { return LEVELS[state.li].repeat ? ['u', 'd', 'l', 'r', 'x2'] : ['u', 'd', 'l', 'r']; }
+function paletteRect(j) { const n = paletteKeys().length, s = n === 5 ? 98 : 116, gap = n === 5 ? 10 : 14; return { x: 716 + j * (s + gap), y: H - 336, w: s, h: s }; }
+const goBtn = () => ({ x: 716, y: H - 196, w: 350, h: 140 });
+const clearBtn = () => ({ x: 1086, y: H - 196, w: 150, h: 140 });
+
+// ---- The playground ------------------------------------------------------------------------
+function drawBackground() {
+  const g = G.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#CDEBFA'); g.addColorStop(0.6, '#E9F7FD'); g.addColorStop(1, '#D8F0C8');
+  G.fillStyle = g; G.fillRect(0, 0, W, H);
+  for (const [x, y, s] of [[260, 70, 1], [980, 110, 0.8], [620, 40, 0.6]]) { // soft clouds
+    for (const [dx, dy, r] of [[-40, 8, 30], [0, 0, 40], [42, 8, 30]]) { G.beginPath(); G.arc(x + dx * s, y + dy * s, r * s, 0, Math.PI * 2); G.fillStyle = 'rgba(255,255,255,0.85)'; G.fill(); }
+  }
+  G.fillStyle = '#BFE3A5'; G.beginPath(); G.moveTo(0, H); G.lineTo(0, H - 120);
+  G.quadraticCurveTo(320, H - 220, 680, H - 130); G.quadraticCurveTo(1000, H - 50, 1280, H - 160); G.lineTo(1280, H); G.closePath(); G.fill();
+}
+function drawShelf() { rr(700, 138, 556, Math.ceil(lvl().max / 5) * 104 + 20, 26); fillStroke('rgba(255,255,255,0.75)', 4, 'rgba(59,63,92,0.25)'); } // behind the card row
+
+// ---- Figures ---------------------------------------------------------------------------------
+/** The robot, standing on (x, y). face: 1 right, -1 left. mood: 'idle' | 'walk' | 'happy' | 'oops'. */
+function drawRobot(x, y, s, face, mood, t) {
+  const walk = mood === 'walk' ? Math.sin(t * 18) : 0, hop = mood === 'happy' ? -Math.abs(Math.sin(t * 8)) * s * 0.3 : -Math.abs(walk) * s * 0.06;
+  ell(x, y + s * 0.05, s * 0.6, s * 0.14, 'rgba(40,60,40,0.22)');
+  y += hop;
+  for (const d of [-1, 1]) { rr(x + d * s * 0.26 - s * 0.11 + d * walk * s * 0.06, y - s * 0.32, s * 0.22, s * 0.34, s * 0.08); fillStroke('#8A93A8', 4); }
+  const arm = mood === 'happy' ? -0.9 : (mood === 'oops' ? -0.3 : 0.2);
+  for (const d of [-1, 1]) ell(x + d * s * 0.66, y - s * 0.72, s * 0.13, s * 0.3, '#4C93CC', d * arm, 4);
+  rr(x - s * 0.55, y - s * 1.05, s * 1.1, s * 0.78, s * 0.24); fillStroke('#5AA9E6', 5);
+  rr(x - s * 0.32, y - s * 0.92, s * 0.64, s * 0.42, s * 0.1); fillStroke('#BFE2FA', 3);
+  ['#FF6B6B', '#FFD23F', '#4DB84A'].forEach((c, i) => ell(x - s * 0.16 + i * s * 0.16, y - s * 0.71, s * 0.055, s * 0.055, c));
+  const hy = y - s * 1.12; // head
+  for (const d of [-1, 1]) { rr(x + d * s * 0.66 - s * 0.09, hy - s * 0.5, s * 0.18, s * 0.3, s * 0.06); fillStroke('#4C93CC', 4); }
+  line([x, hy - s * 0.82, x, hy - s * 1.08], 5, OUT);
+  const blink = (Math.sin(t * 4) + 1) / 2;
+  ell(x, hy - s * 1.12, s * 0.11, s * 0.11, `rgb(255,${Math.round(90 + blink * 80)},${Math.round(90 + blink * 40)})`, 0, 4);
+  rr(x - s * 0.62, hy - s * 0.84, s * 1.24, s * 0.82, s * 0.28); fillStroke('#5AA9E6', 5);
+  rr(x - s * 0.46, hy - s * 0.7, s * 0.92, s * 0.54, s * 0.18); fillStroke('#2E3A59', 3);
+  const ex = face * s * 0.06, ey = hy - s * 0.44;
+  if (mood === 'happy') for (const d of [-1, 1]) { G.beginPath(); G.arc(x + ex + d * s * 0.2, ey + s * 0.05, s * 0.09, Math.PI * 1.1, Math.PI * 1.9); G.lineWidth = 5; G.strokeStyle = '#7FE6FF'; G.lineCap = 'round'; G.stroke(); }
+  else if (mood === 'oops') { ell(x + ex - s * 0.2, ey, s * 0.07, s * 0.07, '#7FE6FF'); ell(x + ex + s * 0.2, ey, s * 0.11, s * 0.11, '#7FE6FF'); }
+  else for (const d of [-1, 1]) ell(x + ex + d * s * 0.2, ey, s * 0.075, s * 0.1, '#7FE6FF');
+  G.beginPath(); G.arc(x + ex, ey + s * 0.12, s * 0.1, 0.2, Math.PI - 0.2); G.lineWidth = 4; G.strokeStyle = '#7FE6FF'; G.lineCap = 'round'; G.stroke();
+}
+function drawCarrot(x, y, s, k = 1) { // k: how much is left (1 whole, 0 eaten)
+  if (k <= 0) return;
+  G.save(); G.translate(x, y); G.rotate(0.35); G.scale(k, k);
+  const lw = Math.max(3, s * 0.06);
+  for (const [dx, r] of [[-0.18, -0.4], [0, 0], [0.18, 0.4]]) ell(dx * s, -s * 0.78, s * 0.1, s * 0.3, '#5DBB4F', r, lw);
+  G.beginPath(); G.moveTo(-s * 0.36, -s * 0.5); G.quadraticCurveTo(0, -s * 0.66, s * 0.36, -s * 0.5);
+  G.quadraticCurveTo(s * 0.2, s * 0.3, s * 0.02, s * 0.9); G.quadraticCurveTo(-s * 0.2, s * 0.3, -s * 0.36, -s * 0.5); G.closePath(); fillStroke('#FF8A2A', lw);
+  for (const [yy, w] of [[-0.25, 0.16], [0.05, 0.12], [0.35, 0.08]]) line([-w * s, yy * s, w * s * 0.3, yy * s + 4], lw * 0.7, 'rgba(59,63,92,0.5)');
+  G.restore();
+}
+function drawRock(x, y, s) {
+  poly([x - s * 0.42, y + s * 0.3, x - s * 0.46, y - s * 0.02, x - s * 0.2, y - s * 0.34, x + s * 0.18, y - s * 0.36, x + s * 0.44, y - s * 0.08, x + s * 0.4, y + s * 0.3], '#A3A8B5', 5);
+  poly([x - s * 0.2, y - s * 0.22, x + s * 0.08, y - s * 0.26, x - s * 0.04, y - s * 0.1], 'rgba(255,255,255,0.55)');
+  line([x + s * 0.06, y + s * 0.05, x + s * 0.24, y + s * 0.2], 4, 'rgba(59,63,92,0.4)');
+}
+function drawTree(x, y, s) {
+  rr(x - s * 0.09, y - s * 0.05, s * 0.18, s * 0.4, 5); fillStroke('#9C6536', 4);
+  for (const [dx, dy, r] of [[-0.22, -0.12, 0.26], [0.22, -0.12, 0.26], [0, -0.34, 0.3]]) { G.beginPath(); G.arc(x + dx * s, y + dy * s, r * s, 0, Math.PI * 2); fillStroke('#4DAA4A', 5); }
+  for (const [dx, dy] of [[-0.18, -0.2], [0.12, -0.38], [0.24, -0.06]]) ell(x + dx * s, y + dy * s, s * 0.05, s * 0.04, '#E8413B');
+}
+function drawPuddle(x, y, s) {
+  ell(x, y + s * 0.08, s * 0.44, s * 0.28, '#6EC1F0', -0.1, 5);
+  ell(x - s * 0.12, y, s * 0.16, s * 0.07, 'rgba(255,255,255,0.7)', -0.1);
+  G.beginPath(); G.ellipse(x + s * 0.12, y + s * 0.14, s * 0.12, s * 0.05, 0, 0, Math.PI * 2); G.lineWidth = 3; G.strokeStyle = 'rgba(255,255,255,0.8)'; G.stroke();
+}
+function drawStar(x, y, s, t) {
+  const r = s * 0.32 * (1 + Math.sin(t * 4) * 0.06);
+  starPath(x, y, r, r * 0.48, Math.sin(t * 2) * 0.15); fillStroke('#FFD23F', 4, '#C98B1E');
+  ell(x - r * 0.25, y - r * 0.3, r * 0.12, r * 0.08, 'rgba(255,255,255,0.8)', -0.6);
+}
+function drawArrow(cx, cy, s, d, col = '#fff') { // a fat arrow pointing d
+  const a = { r: 0, d: Math.PI / 2, l: Math.PI, u: -Math.PI / 2 }[d];
+  G.save(); G.translate(cx, cy); G.rotate(a);
+  poly([-s * 0.4, -s * 0.13, s * 0.05, -s * 0.13, s * 0.05, -s * 0.34, s * 0.42, 0, s * 0.05, s * 0.34, s * 0.05, s * 0.13, -s * 0.4, s * 0.13], col);
+  G.restore();
+}
+/** A command card. look: '' | 'run' (lit, running now) | 'bad' (where it went wrong) | 'glow' (the hint). */
+function drawCard(R, d, rep, look, t) {
+  const col = DIR_COL[d], lift = look === 'run' ? -8 : 0;
+  if (look === 'glow' || look === 'run') { rr(R.x - 8, R.y - 8 + lift, R.w + 16, R.h + 16, 26); G.fillStyle = `rgba(255,214,60,${0.55 + 0.35 * Math.sin(t * 8)})`; G.fill(); }
+  if (look === 'bad') { rr(R.x - 8, R.y - 8, R.w + 16, R.h + 16, 26); G.fillStyle = 'rgba(232,65,59,0.75)'; G.fill(); }
+  rr(R.x, R.y + 6 + lift, R.w, R.h, 20); G.fillStyle = shade(col); G.fill();
+  rr(R.x, R.y + lift, R.w, R.h, 20); fillStroke(col, 4, shade(col));
+  if (d === 'x2') { // the "two times" card: two chevrons and a big 2
+    for (const k of [0, 0.18]) poly([R.x + R.w * (0.16 + k), R.y + R.h * 0.3 + lift, R.x + R.w * (0.32 + k), R.y + R.h * 0.5 + lift, R.x + R.w * (0.16 + k), R.y + R.h * 0.7 + lift], '#fff');
+    text('2', R.x + R.w * 0.72, R.y + R.h / 2 + lift, R.h * 0.5, '#fff', 'center', shade(col));
+    return;
+  }
+  drawArrow(R.x + R.w / 2, R.y + R.h / 2 + lift, R.w * 0.8, d);
+  if (rep === 2) { // the card doubled: a "2" badge
+    G.beginPath(); G.arc(R.x + R.w - 6, R.y + 8 + lift, 24, 0, Math.PI * 2); fillStroke(DIR_COL.x2, 4, shade(DIR_COL.x2));
+    text('2', R.x + R.w - 6, R.y + 9 + lift, 28, '#fff');
+  }
+}
+/** A round sticker; the picture on it changes with how many have been collected. */
+function drawSticker(x, y, r, k) {
+  starPath(x, y, r, r * 0.84, 0, 12); fillStroke(['#2F9BE0', '#FF8A2A', '#4DB84A', '#9B6BDE'][k % 4], 4);
+  G.beginPath(); G.arc(x, y, r * 0.68, 0, Math.PI * 2); fillStroke('#FFFDF5', 3);
+  const s = r * 0.62;
+  if (k % 4 === 0) drawRobot(x, y + s * 0.85, s * 0.62, 1, 'idle', 0);
+  else if (k % 4 === 1) drawCarrot(x, y + s * 0.05, s * 0.55);
+  else if (k % 4 === 2) { starPath(x, y, s * 0.6, s * 0.28); fillStroke('#FFD23F', 3, '#C98B1E'); }
+  else { heartPath(x, y + s * 0.1, s * 0.75); fillStroke('#FF6B8A', 3); }
+}
+function drawGift(x, y, s, t) { // the reward picture: a present with a bow, hearts floating up
+  rr(x - s * 0.6, y - s * 0.3, s * 1.2, s * 0.9, s * 0.1); fillStroke('#FF6B8A', 6);
+  rr(x - s * 0.7, y - s * 0.55, s * 1.4, s * 0.3, s * 0.08); fillStroke('#FF8FA8', 6);
+  G.fillStyle = '#FFD23F'; G.fillRect(x - s * 0.1, y - s * 0.55, s * 0.2, s * 1.15);
+  ell(x - s * 0.24, y - s * 0.68, s * 0.24, s * 0.14, '#FFD23F', 0.4, 5); ell(x + s * 0.24, y - s * 0.68, s * 0.24, s * 0.14, '#FFD23F', -0.4, 5);
+  ell(x, y - s * 0.62, s * 0.1, s * 0.1, '#F2B630', 0, 4);
+  for (let i = 0; i < 4; i++) { const k = (t * 0.5 + i / 4) % 1; G.globalAlpha = 1 - k; heartPath(x + Math.sin(i * 2.3 + t) * s * 0.9, y - s * 0.7 - k * s * 1.2, s * 0.22); fillStroke('#FF6B8A', 3); }
+  G.globalAlpha = 1;
+}
+
+// ---- Buttons and icons --------------------------------------------------------------------
+function bigButton(R, col) {
+  const dark = shade(col);
+  rr(R.x, R.y + 8, R.w, R.h, Math.min(R.w, R.h) / 2.6); G.fillStyle = dark; G.fill();
+  rr(R.x, R.y, R.w, R.h, Math.min(R.w, R.h) / 2.6); G.fillStyle = col; G.fill();
+  G.lineWidth = 5; G.strokeStyle = dark; G.stroke();
+}
+function iconHouse(cx, cy, s) {
+  poly([cx - s * 0.5, cy - s * 0.02, cx, cy - s * 0.48, cx + s * 0.5, cy - s * 0.02], '#fff');
+  rr(cx - s * 0.34, cy - s * 0.08, s * 0.68, s * 0.5, 4); G.fillStyle = '#fff'; G.fill();
+  rr(cx - s * 0.1, cy + s * 0.12, s * 0.2, s * 0.3, 3); G.fillStyle = '#E89A2E'; G.fill();
+}
+function iconSpeaker(cx, cy, s, off) {
+  poly([cx - s * 0.42, cy - s * 0.14, cx - s * 0.2, cy - s * 0.14, cx + s * 0.06, cy - s * 0.38,
+        cx + s * 0.06, cy + s * 0.38, cx - s * 0.2, cy + s * 0.14, cx - s * 0.42, cy + s * 0.14], '#fff');
+  if (off) { line([cx + s * 0.18, cy - s * 0.18, cx + s * 0.44, cy + s * 0.18], 7, '#fff'); line([cx + s * 0.44, cy - s * 0.18, cx + s * 0.18, cy + s * 0.18], 7, '#fff'); }
+  else for (const k of [0.22, 0.38]) { G.beginPath(); G.arc(cx + s * 0.04, cy, s * k, -0.9, 0.9); G.lineWidth = 6; G.strokeStyle = '#fff'; G.lineCap = 'round'; G.stroke(); }
+}
+function iconPlay(cx, cy, s) { poly([cx - s * 0.3, cy - s * 0.4, cx + s * 0.42, cy, cx - s * 0.3, cy + s * 0.4], '#fff'); }
+function iconReplay(cx, cy, s) {
+  G.beginPath(); G.arc(cx, cy, s * 0.36, -Math.PI * 0.35, Math.PI * 1.35);
+  G.lineWidth = s * 0.16; G.strokeStyle = '#fff'; G.lineCap = 'round'; G.stroke();
+  const a = -Math.PI * 0.35, ex = cx + Math.cos(a) * s * 0.36, ey = cy + Math.sin(a) * s * 0.36;
+  poly([ex - s * 0.2, ey - s * 0.12, ex + s * 0.16, ey - s * 0.2, ex + s * 0.04, ey + s * 0.18], '#fff');
+}
+function iconStart(cx, cy, s) { // |◀◀ "back to the very start"
+  rr(cx - s * 0.46, cy - s * 0.36, s * 0.14, s * 0.72, s * 0.05); G.fillStyle = '#fff'; G.fill();
+  poly([cx - s * 0.3, cy, cx + s * 0.06, cy - s * 0.36, cx + s * 0.06, cy + s * 0.36], '#fff');
+  poly([cx + s * 0.04, cy, cx + s * 0.42, cy - s * 0.36, cx + s * 0.42, cy + s * 0.36], '#fff');
+}
+function iconBin(cx, cy, s) { // clear all cards
+  rr(cx - s * 0.3, cy - s * 0.2, s * 0.6, s * 0.62, s * 0.08); G.fillStyle = '#fff'; G.fill();
+  rr(cx - s * 0.4, cy - s * 0.34, s * 0.8, s * 0.12, s * 0.05); G.fill();
+  rr(cx - s * 0.1, cy - s * 0.44, s * 0.2, s * 0.1, s * 0.04); G.fill();
+  for (const d of [-0.13, 0, 0.13]) line([cx + d * s, cy - s * 0.08, cx + d * s, cy + s * 0.3], s * 0.05, '#8A93A8');
+}
+function iconCheck(cx, cy, s) { line([cx - s * 0.38, cy, cx - s * 0.1, cy + s * 0.3, cx + s * 0.42, cy - s * 0.32], s * 0.18, '#fff'); }
+function iconCross(cx, cy, s) { line([cx - s * 0.34, cy - s * 0.34, cx + s * 0.34, cy + s * 0.34], s * 0.18, '#fff'); line([cx + s * 0.34, cy - s * 0.34, cx - s * 0.34, cy + s * 0.34], s * 0.18, '#fff'); }
+function drawCorner() {
+  const h = homeBtn(), m = muteBtn();
+  bigButton(h, '#FFB547'); iconHouse(h.x + h.w / 2, h.y + h.h / 2 + 4, 60);
+  bigButton(m, '#7FC8F0'); iconSpeaker(m.x + m.w / 2, m.y + m.h / 2, 64, muted);
+}
+
+// ---- Sound: Web Audio chirps, voice clips, mute ------------------------------------------
+let audio = null, muted = false;
+function startAudio() {
+  if (!audio) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC && !window.GAME_AUDIO) return;
+    const ac = window.GAME_AUDIO || new AC(); // a check may inject one
+    const out = ac.createGain(); out.gain.value = muted ? 0 : tune.volume;
+    out.connect(ac.destination);
+    const voiceOut = ac.createGain(); voiceOut.gain.value = tune.voiceVolume; voiceOut.connect(out);
+    audio = { ac, out, voiceOut };
+    decodeVoices();
+  }
+  if (audio.ac.state === 'suspended' && audio.ac.resume) audio.ac.resume();
+}
+function setMuted(m) {
+  muted = m; if (audio) { audio.out.gain.value = m ? 0 : tune.volume; audio.voiceOut.gain.value = tune.voiceVolume; }
+  if (m) stopVoice();
+}
+addEventListener('tune', () => setMuted(muted));
+function chirp(f1, f2, dur, type = 'sine', vol = 0.25, delay = 0) {
+  if (!audio || muted || !audio.ac.createOscillator) return;
+  const t = audio.ac.currentTime + delay, o = audio.ac.createOscillator(), g = audio.ac.createGain();
+  o.type = type; o.frequency.setValueAtTime(f1, t); o.frequency.exponentialRampToValueAtTime(f2, t + dur);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.015);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(audio.out); o.start(t); o.stop(t + dur + 0.02);
+}
+const SFX = {
+  tap() { chirp(660, 880, 0.06, 'sine', 0.15); },
+  card() { chirp(520, 780, 0.08, 'triangle', 0.16); },
+  remove() { chirp(700, 420, 0.08, 'sine', 0.14); },
+  step() { chirp(240, 200, 0.07, 'square', 0.06); chirp(480, 400, 0.05, 'triangle', 0.06, 0.04); },
+  bonk() { chirp(160, 90, 0.2, 'square', 0.14); },
+  star() { chirp(1046, 1568, 0.16, 'triangle', 0.16); },
+  boop() { chirp(330, 290, 0.16, 'sine', 0.12); },
+  pop() { chirp(900, 300, 0.15, 'sine', 0.15); },
+  win() { [784, 988, 1318].forEach((f, i) => chirp(f, f, 0.2, 'triangle', 0.18, i * 0.14)); for (let i = 0; i < 3; i++) chirp(180, 120, 0.06, 'triangle', 0.14, 0.5 + i * 0.13); },
+  fanfare() { [523, 659, 784, 659, 784, 1046].forEach((f, i) => chirp(f, f * 1.01, 0.22, 'triangle', 0.2, i * 0.12)); },
+};
+
+// Voice: neural-voice mp3 clips packed in voice.js. A clip that is missing or will not decode
+// falls back to the browser's speech.
+const VOICE_DATA = window.VOICE || {}, VOICE_TEXT = window.VOICE_TEXT || {};
+const clips = {}; // key -> { buf, from, len } with the silence trimmed off both ends
+let voiceSources = [], voiceDecoding = false;
+const VOICE_FIRST = ['hello', 'howto', 'c_r', 'go', 'yum', 'ok1', 'ok2', 'c_u', 'c_d', 'c_l', 'bump', 'short', 'back'];
+function b64ToBuf(s) { const bin = atob(s), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u.buffer; }
+function trimClip(buf) {
+  const d = buf.getChannelData(0), th = 0.012, pad = Math.round(buf.sampleRate * 0.03);
+  let a = 0, b = d.length - 1;
+  while (a < b && Math.abs(d[a]) < th) a++;
+  while (b > a && Math.abs(d[b]) < th) b--;
+  a = Math.max(0, a - pad); b = Math.min(d.length - 1, b + pad);
+  return { buf, from: a / buf.sampleRate, len: Math.max(0.05, (b - a) / buf.sampleRate) };
+}
+function decodeVoices() { // one clip at a time, the first lines first, so an old tablet never stalls
+  if (voiceDecoding || !audio || !audio.ac.decodeAudioData) return; voiceDecoding = true;
+  const keys = VOICE_FIRST.filter(k => VOICE_DATA[k]).concat(Object.keys(VOICE_DATA).filter(k => !VOICE_FIRST.includes(k)));
+  let i = 0;
+  const next = () => {
+    if (i >= keys.length) return;
+    const k = keys[i++];
+    let done = false;
+    const go = () => { if (!done) { done = true; next(); } };
+    const ok = b => { try { clips[k] = trimClip(b); } catch (e) { /* skip this clip */ } go(); };
+    try {
+      const p = audio.ac.decodeAudioData(b64ToBuf(VOICE_DATA[k]), ok, go);
+      if (p && p.catch) p.catch(go);
+    } catch (e) { go(); }
+  };
+  next();
+}
+let ttsVoice = null, ttsUnlocked = false;
+const canSpeak = 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window;
+function pickVoice() {
+  if (!canSpeak) return;
+  const re = LANG === 'en' ? /^en/i : /^ko/i;
+  const vs = speechSynthesis.getVoices().filter(v => re.test(v.lang));
+  ttsVoice = vs.find(v => /yuna|google|samsung|neural|samantha/i.test(v.name)) || vs[0] || null;
+}
+if (canSpeak) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
+function unlockTTS() { // iOS speaks only after a first utterance inside a tap
+  if (ttsUnlocked || !canSpeak) return; ttsUnlocked = true;
+  try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch (e) { /* clips still play */ }
+}
+function stopVoice() {
+  for (const s of voiceSources) { try { s.stop(); } catch (e) { /* already ended */ } }
+  voiceSources = [];
+  if (canSpeak) { try { speechSynthesis.cancel(); } catch (e) { /* none */ } }
+}
+/** Speaks the clips in order; returns about how long that takes, in seconds. */
+function speak(keys) {
+  keys = keys.filter(k => k && VOICE_TEXT[k] !== undefined);
+  const words = keys.map(k => VOICE_TEXT[k]).join(' ');
+  events.push({ type: 'say', keys: keys.join(','), text: words });
+  stopVoice();
+  const guess = 0.3 + words.length * (LANG === 'en' ? 0.065 : 0.11);
+  if (muted || !keys.length) return guess;
+  if (audio && keys.every(k => clips[k])) {
+    const t0 = audio.ac.currentTime + 0.03; let t = t0;
+    for (const k of keys) {
+      const c = clips[k], src = audio.ac.createBufferSource();
+      src.buffer = c.buf; src.connect(audio.voiceOut); src.start(t, c.from, c.len);
+      voiceSources.push(src); t += c.len + tune.voiceGap;
+    }
+    return t - t0;
+  }
+  if (canSpeak) {
+    try {
+      const u = new SpeechSynthesisUtterance(words);
+      u.lang = LANG === 'en' ? 'en-US' : 'ko-KR'; if (ttsVoice) u.voice = ttsVoice; u.rate = 0.9; u.pitch = 1.15;
+      speechSynthesis.speak(u);
+    } catch (e) { /* silent: the game still plays */ }
+  }
+  return guess;
+}
+
+// ---- Save: localStorage only, no account -------------------------------------------------
+function loadSave() {
+  const fresh = { stickers: 0, lastReward: -1 };
+  if (CHECKED) return fresh;
+  try { const s = JSON.parse(localStorage.getItem(SAVE_KEY)); if (s && typeof s.stickers === 'number') return Object.assign(fresh, s); } catch (e) { /* fresh */ }
+  return fresh;
+}
+function persist() { if (CHECKED) return; try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch (e) { /* private mode: play on */ } }
+/** Starts over from the very beginning: every sticker is cleared. */
+function resetProgress() {
+  save = { stickers: 0, lastReward: -1 };
+  if (!CHECKED) { try { localStorage.removeItem(SAVE_KEY); } catch (e) { /* private mode */ } }
+  events.push({ type: 'reset' });
+}
+let save = loadSave();
+/** Stickers on the board now: a full board shows full until the next sticker starts a new one. */
+const onBoard = () => save.stickers === 0 ? 0 : ((save.stickers - 1) % tune.boardSize) + 1;
+/** A reward line for a full board: picked at random, never the same one twice in a row. */
+function pickReward() {
+  let s = (Math.imul(save.stickers, 2654435761) + CONFIG.seed * 97) >>> 0, pick = 0;
+  for (let tries = 0; tries < 8; tries++) {
+    s = (Math.imul(s ^ (s >>> 15), 2246822519) + 0x9E3779B9) >>> 0;
+    pick = s % REWARDS;
+    if (pick !== save.lastReward) break;
+  }
+  save.lastReward = pick; return pick;
+}
+
+// ---- Input: taps (Pointer Events), plus keys for checks -----------------------------------
+const down = new Set(), hit = new Set(), taps = [];
+const pressed = code => hit.has(code);
+addEventListener('keydown', e => {
+  startAudio();
+  if (!e.repeat) { down.add(e.code); hit.add(e.code); }
+  if (e.code === 'Space' || e.code.startsWith('Arrow') || e.code === 'Backspace') e.preventDefault();
+});
+addEventListener('keyup', e => down.delete(e.code));
+canvas.addEventListener('pointerdown', e => {
+  e.preventDefault(); startAudio(); unlockTTS();
+  const r = canvas.getBoundingClientRect();
+  taps.push({ x: (e.clientX - r.left) / r.width * W, y: (e.clientY - r.top) / r.height * H });
+});
+addEventListener('blur', () => down.clear());
+for (const ev of ['gesturestart', 'dblclick', 'contextmenu', 'selectstart']) document.addEventListener(ev, e => e.preventDefault());
+document.addEventListener('touchmove', e => e.preventDefault(), { passive: false });
+function cornerTap(t) { // true when a corner button took the tap
+  if (inside(t, muteBtn())) { setMuted(!muted); SFX.tap(); return true; }
+  if (inside(t, homeBtn())) { goHome(); return true; }
+  return false;
+}
+function goHome() {
+  stopVoice(); SFX.tap();
+  if (scene === 'title') { events.push({ type: 'hub' }); if (!CHECKED) location.href = HUB_URL; }
+  else toTitle();
+}
+
+// ---- The puzzle --------------------------------------------------------------------------
+let scene, state;
+function reset() {
+  seed = Number(params.get('seed')) || CONFIG.seed;
+  state = {
+    t: 0, phase: 'slide', phaseT: 0, li: 0, prog: [], robot: { c: 0, r: 0, face: 1 }, move: null,
+    steps: [], si: 0, got: [], trail: [], trailOld: false, misses: 0, hintOn: false, solved: 0,
+    failCard: -1, failWhy: '', shake: -1, shakeT: 0, slideFrom: 1, particles: [], confirm: false,
+    sticker: null, reward: -1, rewardT: 0, rewardOpen: false, saidAgain: false, waitUntil: 0,
+  };
+}
+const lvl = () => LEVELS[state.li];
+const isBlocked = (L, c, r) => (L.block || []).some(b => b[0] === c && b[1] === r);
+const offBoard = (L, c, r) => c < 0 || r < 0 || c >= L.cols || r >= L.rows;
+const starIndex = (L, c, r) => (L.stars || []).findIndex(s => s[0] === c && s[1] === r);
+/** Shortest moves from (c, r) holding the stars in mask to the carrot with every star; null if none. */
+function solveFrom(L, c, r, mask) {
+  const all = (1 << (L.stars || []).length) - 1, key = (x, y, m) => `${x},${y},${m}`;
+  const q = [[c, r, mask, []]], seen = new Set([key(c, r, mask)]);
+  while (q.length) {
+    const [x, y, m, path] = q.shift();
+    if (x === L.goal[0] && y === L.goal[1] && m === all) return path;
+    for (const d of ['r', 'd', 'l', 'u']) {
+      const nx = x + DIRS[d][0], ny = y + DIRS[d][1];
+      if (offBoard(L, nx, ny) || isBlocked(L, nx, ny)) continue;
+      const si = starIndex(L, nx, ny), nm = si >= 0 ? m | (1 << si) : m;
+      if (seen.has(key(nx, ny, nm))) continue;
+      seen.add(key(nx, ny, nm)); q.push([nx, ny, nm, path.concat(d)]);
+    }
+  }
+  return null;
+}
+/** The cards as single steps, each remembering which card it came from. */
+function expand(prog) { const s = []; prog.forEach((c, i) => { for (let k = 0; k < c.rep; k++) s.push({ d: c.d, card: i }); }); return s; }
+/**
+ * What the hint points at, from where the cards so far lead: the card that walks into trouble,
+ * else the next card to add (or "two times", or go).
+ */
+function hintTarget() {
+  const L = lvl(), all = (1 << (L.stars || []).length) - 1;
+  let c = L.start[0], r = L.start[1], m = 0;
+  for (const s of expand(state.prog)) {
+    const nc = c + DIRS[s.d][0], nr = r + DIRS[s.d][1];
+    if (offBoard(L, nc, nr) || isBlocked(L, nc, nr)) return { wrong: s.card };
+    c = nc; r = nr; const si = starIndex(L, c, r); if (si >= 0) m |= 1 << si;
+    if (c === L.goal[0] && r === L.goal[1] && m === all) return { add: 'go' };
+  }
+  const rest = solveFrom(L, c, r, m), n = state.prog.length, last = state.prog[n - 1];
+  if (!rest || !rest.length) return { wrong: n - 1 };
+  if (L.repeat && last && last.rep === 1 && last.d === rest[0] && rest.length > L.max - n) return { add: 'x2' };
+  if (n >= L.max) return { wrong: n - 1 };
+  return { add: rest[0] };
+}
+function setPhase(p) { state.phase = p; state.phaseT = 0; events.push({ type: 'phase', phase: p, level: state.li }); }
+function setupLevel(li) {
+  const L = LEVELS[li];
+  state.li = li; state.prog = []; state.misses = 0; state.hintOn = !!L.hint; state.got = [];
+  state.robot = { c: L.start[0], r: L.start[1], face: 1 }; state.move = null; state.trail = []; state.failCard = -1;
+}
+function startRound() { reset(); scene = 'play'; setupLevel(0); state.slideFrom = 1; setPhase('slide'); }
+function introKeys() { const L = lvl(); return L.intro === 'hello' ? ['hello', 'howto'] : (L.intro ? [L.intro] : []); }
+const editing = () => state.phase === 'edit';
+function cardsChanged() { state.trail = []; state.failCard = -1; }
+function addCard(d) {
+  if (!editing()) return;
+  const L = lvl();
+  if (d === 'x2') {
+    const last = state.prog[state.prog.length - 1];
+    if (!last) { SFX.boop(); speak(['repeatFirst']); return; }
+    if (last.rep === 2) { SFX.boop(); state.shake = state.prog.length - 1; state.shakeT = 0.4; return; }
+    last.rep = 2; SFX.card(); speak(['c_x2']); cardsChanged(); events.push({ type: 'card', d }); return;
+  }
+  if (state.prog.length >= L.max) { SFX.boop(); state.shake = -2; state.shakeT = 0.4; speak(['full']); return; }
+  state.prog.push({ d, rep: 1 }); SFX.card(); speak(['c_' + d]); cardsChanged();
+  events.push({ type: 'card', d });
+}
+function removeCard(i) {
+  if (!editing() || i < 0 || i >= state.prog.length) return;
+  state.prog.splice(i, 1); SFX.remove(); cardsChanged();
+  events.push({ type: 'remove', i });
+}
+function clearCards() { if (!editing() || !state.prog.length) return; state.prog = []; SFX.remove(); cardsChanged(); }
+function go() {
+  if (!editing()) return;
+  if (!state.prog.length) { SFX.boop(); speak(['empty']); return; }
+  const L = lvl();
+  state.steps = expand(state.prog); state.si = 0; state.got = []; state.trail = []; state.trailOld = false; state.failCard = -1;
+  state.robot = { c: L.start[0], r: L.start[1], face: 1 }; state.move = null;
+  SFX.tap(); speak(['go']); setPhase('run');
+  events.push({ type: 'go', cards: state.prog.map(c => c.d + (c.rep > 1 ? 'x2' : '')).join(' ') });
+}
+function nextStep() {
+  const L = lvl(), R = state.robot;
+  if (state.si >= state.steps.length) { // out of cards
+    const atGoal = R.c === L.goal[0] && R.r === L.goal[1];
+    oops(atGoal ? 'needStar' : 'short', state.prog.length - 1); return;
+  }
+  const s = state.steps[state.si], nc = R.c + DIRS[s.d][0], nr = R.r + DIRS[s.d][1];
+  const bad = offBoard(L, nc, nr) ? 'out' : (isBlocked(L, nc, nr) ? 'bump' : null);
+  if (DIRS[s.d][0]) R.face = DIRS[s.d][0];
+  state.move = { d: s.d, card: s.card, fc: R.c, fr: R.r, tc: nc, tr: nr, k: 0, bad };
+  SFX.step();
+}
+function oops(why, card) {
+  state.move = null; state.failCard = card; state.failWhy = why; state.misses += 1; state.trailOld = true;
+  const hintNow = !state.hintOn && state.misses >= tune.hintAfterMisses;
+  if (hintNow) state.hintOn = true;
+  setPhase('oops');
+  state.waitUntil = Math.max(tune.oopsTime, speak([why, 'back'].concat(hintNow ? ['hint'] : [])) * 0.6);
+  events.push({ type: 'oops', why, card });
+}
+function burst(x, y, cols, n = 20) {
+  for (let i = 0; i < n; i++) {
+    const a = rng() * Math.PI * 2, v = 200 + rng() * 360;
+    state.particles.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 220, life: 0.9 + rng() * 0.6, col: cols[i % cols.length], star: i % 2 === 0, r: 7 + rng() * 9 });
+  }
+}
+function moveParticles(dt) {
+  for (const p of state.particles) { p.life -= dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 800 * dt; }
+  state.particles = state.particles.filter(p => p.life > 0);
+}
+function drawParticles() {
+  for (const p of state.particles) {
+    G.globalAlpha = clamp(p.life, 0, 1);
+    if (p.star) { starPath(p.x, p.y, p.r * 1.4, p.r * 0.6, p.life * 4); fillStroke(p.col, 2); }
+    else { heartPath(p.x, p.y, p.r * 1.4); fillStroke(p.col, 2); }
+  }
+  G.globalAlpha = 1;
+}
+function win() {
+  state.move = null; state.solved += 1; setPhase('win'); SFX.win();
+  const g = boardGeo(), p = cellCenter(g, lvl().goal[0], lvl().goal[1]);
+  burst(p.x, p.y, ['#FFD23F', '#FF8A2A', '#4DB84A']);
+  state.waitUntil = Math.max(tune.winTime, speak(['yum', 'ok' + (1 + Math.floor(rng() * 4))]) + 0.3);
+  events.push({ type: 'win', level: state.li, cards: state.prog.length });
+}
+function finishRound() {
+  save.stickers += 1;
+  const full = onBoard() === tune.boardSize;
+  state.reward = full ? pickReward() : -1;
+  persist();
+  scene = 'results'; state.t = 0; state.sticker = { k: save.stickers - 1, t: 0 }; state.rewardOpen = false; state.saidAgain = false;
+  SFX.fanfare(); burst(W / 2, 120, ['#FFD23F', '#2F9BE0', '#FF6B8A'], 30);
+  state.waitUntil = speak(['done']) + 0.5;
+  events.push({ type: 'results', stickers: save.stickers, reward: state.reward });
+}
+function toTitle() { scene = 'title'; state.confirm = false; state.t = 0; speak(['title']); }
+
+function updatePlay(dt) {
+  state.t += dt; state.phaseT += dt; state.shakeT = Math.max(0, state.shakeT - dt);
+  const L = lvl();
+  for (const t of taps) {
+    if (cornerTap(t)) continue;
+    if (!editing()) continue;
+    const pk = paletteKeys(), j = pk.findIndex((_, i) => inside(t, paletteRect(i)));
+    if (j >= 0) { addCard(pk[j]); continue; }
+    const i = state.prog.findIndex((_, k) => inside(t, slotRect(k)));
+    if (i >= 0) { removeCard(i); continue; }
+    if (inside(t, goBtn())) { go(); continue; }
+    if (inside(t, clearBtn())) { clearCards(); continue; }
+    if (inside(t, boardGeo())) speak(introKeys().length ? introKeys() : ['howto']);
+  }
+  for (const [code, d] of [['ArrowUp', 'u'], ['ArrowDown', 'd'], ['ArrowLeft', 'l'], ['ArrowRight', 'r'], ['KeyX', 'x2']]) if (pressed(code)) addCard(d);
+  if (pressed('Backspace')) removeCard(state.prog.length - 1);
+  if (pressed('Enter') || pressed('Space')) go();
+
+  const P = state.phase;
+  if (P === 'slide') {
+    state.slideFrom = Math.max(0, 1 - state.phaseT / tune.slideTime);
+    if (state.slideFrom === 0) { setPhase('edit'); speak(introKeys()); }
+  } else if (P === 'run') {
+    if (!state.move) { if (state.phaseT >= tune.startDelay) nextStep(); }
+    else {
+      const m = state.move;
+      m.k += dt / tune.stepTime;
+      if (m.bad && m.k >= 0.5) { SFX.bonk(); oops(m.bad, m.card); }
+      else if (!m.bad && m.k >= 1) {
+        const R = state.robot; R.c = m.tc; R.r = m.tr;
+        state.trail.push([m.fc, m.fr, m.d]);
+        const si = starIndex(L, R.c, R.r);
+        if (si >= 0 && !state.got.includes(si)) { state.got.push(si); SFX.star(); const g = boardGeo(), p = cellCenter(g, R.c, R.r); burst(p.x, p.y, ['#FFD23F'], 10); }
+        if (R.c === L.goal[0] && R.r === L.goal[1] && state.got.length === (L.stars || []).length) win();
+        else { state.si += 1; nextStep(); }
+      }
+    }
+  } else if (P === 'oops') {
+    if (state.phaseT >= state.waitUntil) setPhase('return');
+  } else if (P === 'return') {
+    if (state.phaseT >= tune.returnTime / 2 && (state.robot.c !== L.start[0] || state.robot.r !== L.start[1] || state.got.length)) {
+      state.robot = { c: L.start[0], r: L.start[1], face: 1 }; state.got = []; SFX.pop();
+    }
+    if (state.phaseT >= tune.returnTime) setPhase('edit');
+  } else if (P === 'win') {
+    if (state.phaseT >= state.waitUntil) {
+      if (state.li + 1 >= LEVELS.length) finishRound();
+      else { setupLevel(state.li + 1); state.slideFrom = 1; setPhase('slide'); }
+    }
+  }
+  moveParticles(dt);
+}
+
+function drawPlay() {
+  G.drawImage(bg, 0, 0, W, H);
+  drawShelf();
+  const L = lvl(), g0 = boardGeo(), off = ease(state.slideFrom) * 760, t = state.t;
+  drawBoard(Object.assign({}, g0, { x: g0.x - off }), L, t);
+  drawProgram(t);
+  drawPalette(t);
+  drawParticles();
+  const n = LEVELS.length, gap = 46, x0 = W / 2 - (n - 1) * gap / 2; // one star per puzzle, top centre
+  for (let i = 0; i < n; i++) { starPath(x0 + i * gap, 70, 20, 9); fillStroke(i < state.solved ? '#FFD23F' : 'rgba(255,255,255,0.75)', 4, i < state.solved ? '#C98B1E' : 'rgba(59,63,92,0.3)'); }
+  drawCorner();
+}
+function drawBoard(g, L, t) {
+  rr(g.x - 16, g.y - 16, g.w + 32, g.h + 32, 28); fillStroke('#C98B55', 5);
+  for (let r = 0; r < g.rows; r++) for (let c = 0; c < g.cols; c++) {
+    G.fillStyle = (r + c) % 2 ? '#8CCF5C' : '#9BD86B'; G.fillRect(g.x + c * g.cell, g.y + r * g.cell, g.cell, g.cell);
+  }
+  G.strokeStyle = 'rgba(59,63,92,0.12)'; G.lineWidth = 2;
+  for (let c = 1; c < g.cols; c++) { G.beginPath(); G.moveTo(g.x + c * g.cell, g.y); G.lineTo(g.x + c * g.cell, g.y + g.h); G.stroke(); }
+  for (let r = 1; r < g.rows; r++) { G.beginPath(); G.moveTo(g.x, g.y + r * g.cell); G.lineTo(g.x + g.w, g.y + r * g.cell); G.stroke(); }
+  rr(g.x, g.y, g.w, g.h, 6); fillStroke(null, 4);
+  const s = g.cell;
+  const sp = cellCenter(g, L.start[0], L.start[1]); // the start pad
+  ell(sp.x, sp.y + s * 0.18, s * 0.38, s * 0.16, '#E8F4FF', 0, 4); ell(sp.x, sp.y + s * 0.18, s * 0.22, s * 0.08, '#BFE2FA');
+  G.globalAlpha = state.trailOld ? 0.35 : 0.7; // footprints of the last walk
+  for (const [c, r, d] of state.trail) {
+    const p = cellCenter(g, c, r), [dx, dy] = DIRS[d];
+    for (const k of [0.3, 0.7]) { const fx = p.x + dx * s * k, fy = p.y + dy * s * k + s * 0.18; ell(fx - dy * 8, fy + dx * 8, 7, 5, '#3E7A2E'); ell(fx + dy * 8, fy - dx * 8, 7, 5, '#3E7A2E'); }
+  }
+  G.globalAlpha = 1;
+  for (const b of L.block || []) { const p = cellCenter(g, b[0], b[1]); if (b[2] === 'tree') drawTree(p.x, p.y + s * 0.08, s * 0.95); else if (b[2] === 'puddle') drawPuddle(p.x, p.y, s * 0.95); else drawRock(p.x, p.y, s * 0.9); }
+  (L.stars || []).forEach((st, i) => { if (!state.got.includes(i)) { const p = cellCenter(g, st[0], st[1]); drawStar(p.x, p.y, s, t + i); } });
+  const gp = cellCenter(g, L.goal[0], L.goal[1]);
+  drawCarrot(gp.x, gp.y + s * 0.02, s * 0.5, state.phase === 'win' ? 1 - clamp(state.phaseT / 0.8, 0, 1) : 1);
+  const R = state.robot; let rc = R.c, rw = R.r, mood = 'idle'; // the robot
+  if (state.move) {
+    const m = state.move; mood = 'walk';
+    const k = m.bad ? Math.sin(clamp(m.k / 0.5, 0, 1) * Math.PI) * 0.32 : ease(clamp(m.k, 0, 1));
+    rc = m.fc + (m.tc - m.fc) * k; rw = m.fr + (m.tr - m.fr) * k;
+  }
+  if (state.phase === 'win') mood = 'happy';
+  if (state.phase === 'oops') mood = 'oops';
+  const rp = { x: g.x + (rc + 0.5) * s, y: g.y + (rw + 0.5) * s + s * 0.36 };
+  let scale = 1;
+  if (state.phase === 'return') { const k = state.phaseT / tune.returnTime; scale = k < 0.5 ? 1 - k * 2 : (k - 0.5) * 2; }
+  if (scale > 0.02) { G.save(); G.translate(rp.x, rp.y); G.scale(scale, scale); drawRobot(0, 0, s * 0.4, R.face, mood, t); G.restore(); }
+  if (state.phase === 'oops') { // a question mark bubble over the robot
+    const bx = rp.x + s * 0.4, by = rp.y - s * 1.2;
+    G.beginPath(); G.arc(bx, by, s * 0.24, 0, Math.PI * 2); fillStroke('#FFFFFF', 4);
+    text('?', bx, by + 2, s * 0.34, '#E8413B');
+  }
+}
+function drawProgram(t) {
+  const L = lvl(), hint = state.hintOn && editing() ? hintTarget() : null;
+  const runCard = state.move ? state.move.card : -1;
+  for (let i = 0; i < L.max; i++) {
+    const R = slotRect(i);
+    rr(R.x, R.y, R.w, R.h, 20); G.setLineDash([10, 8]); fillStroke('rgba(255,255,255,0.5)', 4, 'rgba(59,63,92,0.35)'); G.setLineDash([]);
+    if (!state.prog[i]) { text(`${i + 1}`, R.x + R.w / 2, R.y + R.h / 2, 30, 'rgba(59,63,92,0.25)'); continue; }
+    let look = '';
+    if (i === runCard) look = 'run';
+    if ((state.phase === 'oops' && i === state.failCard) || (hint && hint.wrong === i)) look = 'bad';
+    let x = R.x; if (state.shake === i && state.shakeT > 0) x += Math.sin(state.shakeT * 60) * 6;
+    if (look === 'bad' && editing()) x += Math.sin(t * 12) * 3;
+    drawCard({ x, y: R.y, w: R.w, h: R.h }, state.prog[i].d, state.prog[i].rep, look, t);
+  }
+}
+function drawPalette(t) {
+  const hint = state.hintOn && editing() ? hintTarget() : null, keys = paletteKeys(), dim = !editing();
+  keys.forEach((d, j) => {
+    let R = paletteRect(j);
+    if (state.shake === -2 && state.shakeT > 0) R = Object.assign({}, R, { x: R.x + Math.sin(state.shakeT * 60) * 5 });
+    G.globalAlpha = dim ? 0.5 : 1;
+    drawCard(R, d, 1, hint && hint.add === d ? 'glow' : '', t);
+    G.globalAlpha = 1;
+  });
+  const gb = goBtn(), cb = clearBtn(), goGlow = hint && hint.add === 'go';
+  if (goGlow) { rr(gb.x - 10, gb.y - 10, gb.w + 20, gb.h + 28, 50); G.fillStyle = `rgba(255,214,60,${0.55 + 0.35 * Math.sin(t * 8)})`; G.fill(); }
+  G.globalAlpha = dim || !state.prog.length ? 0.55 : 1;
+  bigButton(gb, '#4DB84A'); iconPlay(gb.x + 110, gb.y + gb.h / 2, 90);
+  drawRobot(gb.x + 250, gb.y + gb.h - 22, 34, 1, state.phase === 'run' ? 'walk' : 'idle', t);
+  bigButton(cb, '#A3A8B5'); iconBin(cb.x + cb.w / 2, cb.y + cb.h / 2, 84);
+  G.globalAlpha = 1;
+}
+
+// ---- Title, results, start over -----------------------------------------------------------
+const startBtn = () => ({ x: W / 2 - 150, y: H * 0.42, w: 300, h: 170 });
+const confirmBtn = i => ({ x: W / 2 - 230 + i * 260, y: H / 2 + 20, w: 200, h: 140 });
+const resultBtn = i => ({ x: W / 2 - 230 + i * 260, y: H - 170, w: 200, h: 136 });
+function updateTitle(dt) {
+  state.t += dt;
+  for (const t of taps) {
+    if (state.confirm) {
+      if (inside(t, confirmBtn(0))) { state.confirm = false; resetProgress(); SFX.fanfare(); speak(['resetDone']); }
+      else if (inside(t, confirmBtn(1))) { state.confirm = false; SFX.tap(); stopVoice(); }
+      continue;
+    }
+    if (cornerTap(t)) continue;
+    if (inside(t, resetBtn())) { SFX.tap(); state.confirm = true; speak(['resetAsk']); continue; }
+    if (inside(t, startBtn())) { SFX.tap(); startRound(); return; }
+  }
+  if (!state.confirm && (pressed('Enter') || pressed('Space'))) startRound();
+}
+function drawTitle() {
+  G.drawImage(bg, 0, 0, W, H);
+  const t = state.t;
+  const cell = 100, gx = W / 2 - cell * 2.5, gy = H - 190; // a strip of board: the robot walking to the carrot
+  for (let c = 0; c < 5; c++) { G.fillStyle = c % 2 ? '#8CCF5C' : '#9BD86B'; G.fillRect(gx + c * cell, gy, cell, cell); }
+  rr(gx, gy, cell * 5, cell, 8); fillStroke(null, 5);
+  const k = (t * 0.3) % 1, pos = Math.min(3, k * 5);
+  drawCarrot(gx + 4.5 * cell, gy + cell * 0.5, 38);
+  drawRobot(gx + (pos + 0.5) * cell, gy + cell * 0.9, 40, 1, pos < 3 ? 'walk' : 'happy', t);
+  drawRock(gx - 90, gy + 60, 80); drawTree(W - gx + 90, gy + 60, 110);
+  const size = LANG === 'en' ? 96 : 88, cols = ['#2F9BE0', '#4DB84A', '#F2994A', '#9B6BDE', '#E8413B', '#F2B630'];
+  G.font = `bold ${size}px ${FONT}`;
+  const chars = [...TITLE], widths = chars.map(c => G.measureText(c).width), total = widths.reduce((a, b) => a + b, 0);
+  let x = W / 2 - total / 2; const y = H * 0.22;
+  chars.forEach((c, i) => { text(c, x + widths[i] / 2, y + Math.sin(t * 3 + i * 0.6) * 5, size, cols[i % cols.length], 'center', '#FFFFFF'); x += widths[i]; });
+  const sb = startBtn(); bigButton(sb, '#4DB84A'); iconPlay(sb.x + sb.w / 2, sb.y + sb.h / 2, 100);
+  const n = tune.boardSize, have = onBoard(), sx = W / 2 - (n - 1) * 22; // this sticker board so far
+  for (let i = 0; i < n; i++) { if (i < have) drawSticker(sx + i * 44, sb.y - 40, 19, save.stickers - have + i); else { G.beginPath(); G.arc(sx + i * 44, sb.y - 40, 15, 0, Math.PI * 2); fillStroke('rgba(255,255,255,0.7)', 3, 'rgba(59,63,92,0.25)'); } }
+  drawCorner();
+  const rb = resetBtn(); bigButton(rb, '#B39DDB'); iconStart(rb.x + rb.w / 2, rb.y + rb.h / 2, 64);
+  if (state.confirm) drawConfirm();
+}
+function drawConfirm() { // start over? the stickers that would go, then a big check and a big cross
+  G.fillStyle = 'rgba(30,35,60,0.55)'; G.fillRect(0, 0, W, H);
+  rr(W / 2 - 330, H / 2 - 230, 660, 430, 40); fillStroke('#FFFDF5', 6);
+  const n = Math.min(save.stickers, 5);
+  for (let i = 0; i < n; i++) drawSticker(W / 2 - (n - 1) * 45 + i * 90, H / 2 - 120, 38, i);
+  if (!n) { const R = { x: W / 2 - 52, y: H / 2 - 172, w: 104, h: 104 }; bigButton(R, '#B39DDB'); iconStart(W / 2, H / 2 - 120, 64); }
+  const Y = confirmBtn(0), N = confirmBtn(1);
+  bigButton(Y, '#4DB84A'); iconCheck(Y.x + Y.w / 2, Y.y + Y.h / 2, 80);
+  bigButton(N, '#E8413B'); iconCross(N.x + N.w / 2, N.y + N.h / 2, 70);
+}
+function updateResults(dt) {
+  state.t += dt; if (state.sticker) state.sticker.t += dt;
+  moveParticles(dt);
+  if (state.t >= state.waitUntil && !state.saidAgain) {
+    state.saidAgain = true;
+    if (state.reward >= 0) { // a full board: the big celebration and a reward line
+      state.rewardOpen = true; state.rewardT = 0; SFX.fanfare();
+      burst(W / 2, H / 2 - 60, ['#FF6B8A', '#FFD23F', '#2F9BE0', '#4DB84A'], 40);
+      speak(['boardFull', 'rw' + (state.reward + 1)]);
+      events.push({ type: 'reward', line: state.reward + 1 });
+    } else speak(['again']);
+  }
+  if (state.rewardOpen) state.rewardT += dt;
+  for (const t of taps) {
+    if (cornerTap(t)) continue;
+    if (state.rewardOpen && state.rewardT > 1 && !inside(t, resultBtn(0)) && !inside(t, resultBtn(1))) { state.rewardOpen = false; SFX.tap(); continue; }
+    if (inside(t, resultBtn(0))) { SFX.tap(); startRound(); return; }
+    if (inside(t, resultBtn(1))) { goHome(); return; }
+  }
+  if (pressed('Enter')) startRound();
+}
+function drawResults() {
+  G.drawImage(bg, 0, 0, W, H);
+  const n = tune.boardSize, cols = Math.min(5, n), rows = Math.ceil(n / cols), have = onBoard(); // the sticker board
+  const cs = Math.min(136, (H - 380) / rows), bw = cols * cs + 40, bh = rows * cs + 40, bx = W / 2 - bw / 2, by = 150;
+  rr(bx, by, bw, bh, 32); fillStroke('#FFF6E0', 6, '#C98B55');
+  for (let i = 0; i < n; i++) {
+    const x = bx + 20 + (i % cols + 0.5) * cs, y = by + 20 + (Math.floor(i / cols) + 0.5) * cs, r = cs * 0.38;
+    G.beginPath(); G.arc(x, y, r * 0.92, 0, Math.PI * 2); G.setLineDash([8, 8]); fillStroke('rgba(255,255,255,0.8)', 4, 'rgba(59,63,92,0.3)'); G.setLineDash([]);
+    if (i < have - 1) drawSticker(x, y, r, save.stickers - have + i);
+    else if (i === have - 1 && state.sticker) { // the new one flies into its place
+      const k = clamp(state.sticker.t / 0.9, 0, 1), e = ease(k), sx = W / 2 + (x - W / 2) * e, sy = 60 + (y - 60) * e;
+      G.save(); G.translate(sx, sy); G.rotate((1 - e) * 5); G.scale(1 + (1 - e) * 0.8, 1 + (1 - e) * 0.8); drawSticker(0, 0, r, state.sticker.k); G.restore();
+    }
+  }
+  const A = resultBtn(0), B = resultBtn(1);
+  bigButton(A, '#4DB84A'); iconReplay(A.x + A.w / 2, A.y + A.h / 2, 90);
+  bigButton(B, '#FFB547'); iconHouse(B.x + B.w / 2, B.y + B.h / 2 + 6, 80);
+  if (state.rewardOpen) drawReward();
+  drawParticles();
+  drawCorner();
+}
+/** The full-board celebration: a present, hearts, and the reward line written big for grown-ups. */
+function drawReward() {
+  const k = ease(clamp(state.rewardT / 0.5, 0, 1)), t = state.t, top = H - 190;
+  G.fillStyle = `rgba(30,35,60,${0.45 * k})`; G.fillRect(0, 0, W, top);
+  const pw = 820, ph = Math.min(440, top - 60), px = W / 2 - pw / 2, py = 30 + (top - 30 - ph) / 2;
+  G.save(); G.translate(W / 2, py + ph / 2); G.scale(k, k); G.translate(-W / 2, -(py + ph / 2));
+  rr(px, py, pw, ph, 40); fillStroke('#FFFDF5', 6, '#FF8FA8');
+  drawGift(W / 2, py + ph * 0.36, Math.min(130, ph * 0.3), t);
+  const rows = wrapText(VOICE_TEXT['rw' + (state.reward + 1)] || '', pw - 100, 40);
+  rows.forEach((r, i) => text(r, W / 2, py + ph * 0.68 + i * 52, 40, OUT));
+  G.restore();
+}
+
+const scenes = {
+  figures: { // every figure side by side with its name, for the outline check
+    update(dt) { state.t += dt; },
+    draw() {
+      G.drawImage(bg, 0, 0, W, H);
+      const items = [['robot', (x, y) => drawRobot(x, y + 60, 50, 1, 'idle', 0)], ['carrot', (x, y) => drawCarrot(x, y, 40)], ['rock', (x, y) => drawRock(x, y, 100)],
+        ['tree', (x, y) => drawTree(x, y + 10, 110)], ['puddle', (x, y) => drawPuddle(x, y, 110)], ['star', (x, y) => drawStar(x, y, 110, 0)]];
+      items.forEach(([name, fn], i) => { const x = 130 + i * 205; fn(x, 230); text(name, x, 340, 26, OUT); });
+      ['u', 'd', 'l', 'r', 'x2'].forEach((d, i) => { const R = { x: 70 + i * 140, y: 420, w: 110, h: 110 }; drawCard(R, d, i === 3 ? 2 : 1, '', 0); text(d === 'x2' ? 'two times' : 'card ' + d, R.x + 55, 570, 22, OUT); });
+      drawSticker(840, 475, 52, 0); drawSticker(960, 475, 52, 1); text('stickers', 900, 570, 22, OUT);
+      drawGift(1150, 500, 70, 0); text('gift', 1150, 570, 22, OUT);
+    },
+  },
+  title: { update: updateTitle, draw: drawTitle },
+  play: { update: updatePlay, draw: drawPlay },
+  results: { update: updateResults, draw: drawResults },
+};
+
+// ---- Loop: fixed step, frame time clamped ---------------------------------------------
+function step() {
+  if (pressed('KeyM')) { setMuted(!muted); hit.delete('KeyM'); }
+  scenes[scene].update(STEP); hit.clear(); taps.length = 0;
+}
+let last, acc = 0, ALPHA = 1; // ALPHA: how far the frame is between the last two steps
+function tick() {
+  const now = clock.now();
+  acc += Math.min(now - last, 0.25); last = now; // a stall never fast-forwards the game
+  while (acc >= STEP) { step(); acc -= STEP; }
+  ALPHA = acc / STEP;
+  drawFrame();
+}
+function drawFrame() { G = ctx; scenes[scene].draw(); }
+function frame() { tick(); requestAnimationFrame(frame); }
+// A headless browser on a time budget runs timers but almost no animation frames: a timer
+// ticks when no frame has come for 100 ms on a visible page; a hidden tab stays paused.
+function timer() { if (document.visibilityState === 'visible' && clock.now() - last > 0.1) tick(); }
+
+// ---- What a check can read and drive (?manual=1 stops the loop; players never see it) ----
+window.game = {
+  get scene() { return scene; },
+  get state() { return state; },
+  press(code) { hit.add(code); },
+  hold(code, on) { on ? down.add(code) : down.delete(code); },
+  tap(x, y) { taps.push({ x, y }); },
+  get events() { return events; }, // the loop steps; a check empties it
+  step(n = 1, draw = true, alpha = 1) {
+    for (let i = 0; i < n; i++) step();
+    if (draw) { ALPHA = alpha; drawFrame(); }
+  },
+};
+
+addEventListener('resize', fit); fit();
+reset();
+scene = params.get('scene') || 'title';
+if (scene === 'play') { setupLevel(clamp(Number(params.get('lv')) || 0, 0, LEVELS.length - 1)); state.solved = state.li; state.slideFrom = 0; setPhase('edit'); } // ?lv=6: open on puzzle 7
+if (scene === 'results') { // ?scene=results&full=1: the sticker board, full with its reward
+  save.stickers = params.get('full') ? tune.boardSize : 3; state.reward = params.get('full') ? 0 : -1;
+  state.sticker = { k: save.stickers - 1, t: 0 }; state.waitUntil = 0.8;
+}
+last = clock.now();
+if (params.get('manual') === '1') drawFrame();
+else { requestAnimationFrame(frame); setInterval(timer, 50); }
+</script>
+<script>
+// Full screen: the first tap on this page hides the browser bars (from the home screen it is full already).
+// pointerup, not pointerdown: a touch counts as a user gesture only when it ends.
+(function () {
+  var d = document, el = d.documentElement, req = el.requestFullscreen || el.webkitRequestFullscreen;
+  if (!req || matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches || navigator.standalone) return;
+  d.addEventListener('pointerup', function () {
+    if (d.fullscreenElement || d.webkitFullscreenElement) return;
+    try { var p = req.call(el, { navigationUI: 'hide' }); if (p && p.catch) p.catch(function () {}); } catch (e) { /* not allowed here: stay as is */ }
+  }, { once: true, capture: true });
+})();
+</script>
+</body>
+</html>

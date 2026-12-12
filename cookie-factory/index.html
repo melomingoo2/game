@@ -1,0 +1,765 @@
+<!doctype html>
+<!-- PROTOTYPE - NOT FOR PRODUCTION -->
+<!-- Question: 만 6세가 반복 규칙(AB, AAB, ABC…)을 보고 다음 것을 맞히는 일을 즐기는가? -->
+<!-- Date: 2026-12-11 -->
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#FBE7D3">
+<meta name="title-en" content="Cookie Factory">
+<title>쿠키 공장</title>
+<style>
+  html, body {
+    margin: 0; height: 100%; background: #FBE7D3; overflow: hidden;
+    touch-action: none; user-select: none; -webkit-user-select: none;
+    -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
+    overscroll-behavior: none;
+  }
+  #wrap {
+    position: fixed;
+    top: env(safe-area-inset-top, 0px); bottom: env(safe-area-inset-bottom, 0px);
+    left: env(safe-area-inset-left, 0px); right: env(safe-area-inset-right, 0px);
+    display: flex; align-items: center; justify-content: center;
+  }
+  canvas { display: block; touch-action: none; }
+  #rotate {
+    display: none; position: fixed; inset: 0; z-index: 10; background: #FBE7D3;
+    flex-direction: column; align-items: center; justify-content: center; gap: 24px;
+    font: bold 40px "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif; color: #3B3F5C;
+  }
+  @media (orientation: portrait) { #rotate { display: flex; } }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="game"></canvas></div>
+<div id="rotate">
+  <svg width="220" height="180" viewBox="0 0 220 180" aria-hidden="true">
+    <rect x="70" y="10" width="80" height="140" rx="14" fill="#fff" stroke="#3B3F5C" stroke-width="6" opacity="0.45"/>
+    <rect x="40" y="60" width="140" height="80" rx="14" fill="#5AA9E6" stroke="#3B3F5C" stroke-width="6"/>
+    <path d="M160 30 q40 10 36 50" fill="none" stroke="#3B3F5C" stroke-width="6" stroke-linecap="round"/>
+    <path d="M184 70 l12 12 l10 -16" fill="none" stroke="#3B3F5C" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+  <div>가로로 돌려 주세요</div>
+</div>
+<script>
+// Language for the whole six-year service: picked on the hub and kept in localStorage
+// ('six-year.lang'); ?lang=ko or ?lang=en in the address picks it too, and is kept.
+window.LANG = (function () {
+  var q = new URLSearchParams(location.search).get('lang'), l = null;
+  try { if (q === 'ko' || q === 'en') localStorage.setItem('six-year.lang', q); l = localStorage.getItem('six-year.lang'); } catch (e) { l = q; }
+  return l === 'en' ? 'en' : 'ko';
+})();
+document.documentElement.lang = window.LANG;
+</script>
+<script src="config.js"></script>
+<script src="reward.js"></script>
+<script>document.write('<script src="' + (window.LANG === 'en' ? 'voice.en.js' : 'voice.js') + '"><\/script>');</script>
+<script>
+'use strict';
+// 쿠키 공장 (Cookie Factory): a pattern game for ~6-year-olds. Cookies sit on a conveyor belt in a
+// repeating pattern with a question mark; pick the cookie that comes next and the belt rolls the
+// row into the box. A wrong pick bounces back; after two, the repeating groups light up.
+const LANG = window.LANG; // 'ko' or 'en'
+if (LANG === 'en') document.querySelector('#rotate div').textContent = 'Please turn sideways';
+
+// ---- Built to be checked ----------------------------------------------------------------
+const params = new URLSearchParams(location.search);
+const tune = new Proxy({}, { get: (_, k) => CONFIG[k].value }); // live: tune.beltTime is CONFIG.beltTime.value
+const STEP = 1 / 60;            // simulation step in seconds; motion is per second, never per frame
+let W = 1280, H = 720;          // logical size: W fixed, H follows the screen (720 at 16:9, 800 at 16:10, 960 at 4:3)
+const FONT = '"Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif';
+const TITLE = LANG === 'en' ? 'Cookie Factory' : '쿠키 공장';
+const HUB_URL = '../index.html'; // the hub page: six-year/index.html, one folder up from six-year/<name>/
+const SAVE_KEY = 'cookie-factory.v1';
+const GAME_ID = 'cookie-factory'; // this game's name for the shared sticker-board reward (reward.js)
+const clock = window.GAME_CLOCK || { now: () => performance.now() / 1000 }; // a check may inject one
+const CHECKED = !!(window.GAME_CLOCK || navigator.webdriver); // a check: fresh save so runs repeat
+let seed;
+function rng() { // mulberry32; every gameplay random call reads this, never Math.random
+  seed = (seed + 0x6D2B79F5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), seed | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const ease = k => k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+const events = []; // window.game.events: anything the game wants a run to see
+const PUZZLES = window.PUZZLES;
+const FLAVOUR = { choc: '#8A5532', berry: '#F59AB5', vanilla: '#F7D27A', mint: '#8FD9A8' };
+
+
+// ---- Screen ---------------------------------------------------------------------------
+const wrap = document.getElementById('wrap');
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+let G = ctx; // the context the drawing helpers use: ctx, or a layer's while it is made
+let bg = null; // the background, drawn once per size
+function fit() { // fills the safe area at 4:3, 16:10 or 16:9
+  const aw = wrap.clientWidth || innerWidth, ah = wrap.clientHeight || innerHeight;
+  H = Math.round(Math.min(960, Math.max(720, W * ah / aw)));
+  const k = Math.min(aw / W, ah / H);
+  const r = Math.min(k * (devicePixelRatio || 1), 2.5);
+  canvas.width = Math.round(W * r); canvas.height = Math.round(H * r);
+  canvas.style.width = Math.round(W * k) + 'px'; canvas.style.height = Math.round(H * k) + 'px';
+  ctx.setTransform(r, 0, 0, r, 0, 0); ctx.imageSmoothingEnabled = true;
+  const c = document.createElement('canvas'); c.width = canvas.width; c.height = canvas.height;
+  const g = c.getContext('2d'); g.setTransform(r, 0, 0, r, 0, 0); G = g; drawBackground(); G = ctx; bg = c;
+}
+const OUT = '#3B3F5C'; // outline colour of every figure
+function text(s, x, y, size, c, align = 'center', outline = null) {
+  G.font = `bold ${size}px ${FONT}`; G.textAlign = align; G.textBaseline = 'middle';
+  if (outline) { G.lineJoin = 'round'; G.lineWidth = size * 0.2; G.strokeStyle = outline; G.strokeText(s, x, y); }
+  G.fillStyle = c; G.fillText(s, x, y);
+}
+function rr(x, y, w, h, r) { // rounded rect path (no ctx.roundRect: older iPads)
+  r = Math.min(r, w / 2, h / 2);
+  G.beginPath(); G.moveTo(x + r, y);
+  G.arcTo(x + w, y, x + w, y + h, r); G.arcTo(x + w, y + h, x, y + h, r);
+  G.arcTo(x, y + h, x, y, r); G.arcTo(x, y, x + w, y, r); G.closePath();
+}
+function fillStroke(col, lw = 0, stroke = OUT) {
+  if (col) { G.fillStyle = col; G.fill(); }
+  if (lw) { G.lineWidth = lw; G.strokeStyle = stroke; G.lineJoin = 'round'; G.stroke(); }
+}
+function ell(x, y, rx, ry, col, rot = 0, lw = 0, stroke = OUT) { G.beginPath(); G.ellipse(x, y, Math.abs(rx), Math.abs(ry), rot, 0, Math.PI * 2); fillStroke(col, lw, stroke); }
+function poly(pts, col, lw = 0, stroke = OUT) {
+  G.beginPath(); G.moveTo(pts[0], pts[1]);
+  for (let i = 2; i < pts.length; i += 2) G.lineTo(pts[i], pts[i + 1]);
+  G.closePath(); fillStroke(col, lw, stroke);
+}
+function line(pts, lw, col) {
+  G.beginPath(); G.moveTo(pts[0], pts[1]);
+  for (let i = 2; i < pts.length; i += 2) G.lineTo(pts[i], pts[i + 1]);
+  G.lineWidth = lw; G.strokeStyle = col; G.lineCap = 'round'; G.lineJoin = 'round'; G.stroke();
+}
+function starPath(x, y, R, r, rot = 0, n = 5) {
+  G.beginPath();
+  for (let i = 0; i < n * 2; i++) {
+    const a = rot - Math.PI / 2 + i * Math.PI / n, d = i % 2 ? r : R;
+    G.lineTo(x + Math.cos(a) * d, y + Math.sin(a) * d);
+  }
+  G.closePath();
+}
+function heartPath(x, y, s) {
+  G.beginPath(); G.moveTo(x, y + s * 0.35);
+  G.bezierCurveTo(x - s * 0.9, y - s * 0.2, x - s * 0.45, y - s * 0.85, x, y - s * 0.38);
+  G.bezierCurveTo(x + s * 0.45, y - s * 0.85, x + s * 0.9, y - s * 0.2, x, y + s * 0.35); G.closePath();
+}
+function shade(hex, f = 0.75) { const n = parseInt(hex.slice(1), 16); return '#' + [n >> 16, (n >> 8) & 255, n & 255].map(v => Math.round(v * f).toString(16).padStart(2, '0')).join(''); }
+/** Splits a line into rows that fit width w at the given size (breaks at spaces). */
+function wrapText(s, w, size) {
+  G.font = `bold ${size}px ${FONT}`;
+  const words = s.split(' '), rows = []; let cur = '';
+  for (const wd of words) { const t = cur ? cur + ' ' + wd : wd; if (G.measureText(t).width > w && cur) { rows.push(cur); cur = wd; } else cur = t; }
+  if (cur) rows.push(cur);
+  return rows;
+}
+
+// ---- Layout (logical px) ----------------------------------------------------------------
+const homeBtn = () => ({ x: 24, y: 22, w: 104, h: 104 });
+const muteBtn = () => ({ x: W - 128, y: 22, w: 104, h: 104 });
+const resetBtn = () => ({ x: W - 256, y: 22, w: 104, h: 104 });
+const inside = (t, R) => t.x >= R.x && t.x <= R.x + R.w && t.y >= R.y && t.y <= R.y + R.h;
+/** The belt: from the machine's mouth to the box, cookies spaced along it. */
+function beltGeo(n = puzzle().show) {
+  const y = Math.round(150 + (H - 150 - 230) * 0.42), x0 = 250, x1 = 1070;
+  const gap = Math.min(112, (x1 - x0) / n), cs = Math.min(100, gap - 10);
+  return { x0, x1, y, gap, cs, slot: i => ({ x: x0 + gap * (i + 0.5), y }) };
+}
+function choiceRect(j, n = puzzle().choices.length) {
+  const s = 168, gap = 70, x0 = W / 2 - (n * s + (n - 1) * gap) / 2;
+  return { x: x0 + j * (s + gap), y: H - 210, w: s, h: s };
+}
+const boxRect = () => { const b = beltGeo(); return { x: 1080, y: b.y + 70, w: 180, h: 150 }; };
+
+// ---- The factory -------------------------------------------------------------------------
+function drawBackground() {
+  G.fillStyle = '#FBE7D3'; G.fillRect(0, 0, W, H);
+  for (let y = 0; y < H; y += 60) for (let x = (y / 60) % 2 ? 30 : 0; x < W; x += 60) { rr(x + 3, y + 3, 54, 54, 10); G.fillStyle = 'rgba(255,255,255,0.35)'; G.fill(); }
+  G.fillStyle = '#E8C9A8'; G.fillRect(0, H - 250, W, 250);
+  G.fillStyle = 'rgba(160,110,70,0.18)'; for (let x = 0; x < W; x += 90) G.fillRect(x, H - 250, 4, 250);
+}
+function cookieShape(shape, x, y, r) {
+  if (shape === 'star') { starPath(x, y, r * 1.08, r * 0.62, 0, 5); return; }
+  if (shape === 'heart') { heartPath(x, y + r * 0.3, r * 1.5); return; }
+  if (shape === 'square') { rr(x - r * 0.85, y - r * 0.85, r * 1.7, r * 1.7, r * 0.3); return; }
+  G.beginPath(); G.arc(x, y, r, 0, Math.PI * 2);
+}
+/** A cookie from its name ('circle-choc', 'star-berry-small'): dough, icing, sprinkles. */
+function drawCookie(tok, x, y, r) {
+  const [shape, flav, size] = tok.split('-'), k = size === 'small' ? 0.62 : 1, R = r * k, col = FLAVOUR[flav];
+  cookieShape(shape, x, y + R * 0.08, R); G.fillStyle = 'rgba(80,40,20,0.25)'; G.fill();
+  cookieShape(shape, x, y, R); fillStroke(flav === 'choc' ? '#B87445' : '#E2A35E', 5);
+  cookieShape(shape, x, y - R * 0.04, R * 0.8); fillStroke(col, 0);
+  ell(x - R * 0.3, y - R * 0.35, R * 0.18, R * 0.08, 'rgba(255,255,255,0.55)', -0.5);
+  const dots = [[-0.3, 0.1], [0.25, -0.2], [0.1, 0.32], [-0.05, -0.05], [0.35, 0.18]];
+  dots.forEach(([dx, dy], i) => {
+    const px = x + dx * R, py = y + dy * R;
+    if (flav === 'choc') ell(px, py, R * 0.09, R * 0.07, '#4A2A16', i);
+    else if (flav === 'berry') ell(px, py, R * 0.07, R * 0.07, '#FFFFFF');
+    else if (flav === 'vanilla') line([px - R * 0.06, py, px + R * 0.06, py + R * 0.03], R * 0.05, ['#FF6B8A', '#2F9BE0', '#4DB84A'][i % 3]);
+    else ell(px, py, R * 0.07, R * 0.05, '#3E9B6A', i);
+  });
+}
+function drawMachine(b, mood, t) {
+  const x = 26, y = b.y - 150, w = 230, h = 220;
+  rr(x + 140, y - 56, 46, 76, 10); fillStroke('#B0B8C8', 5); // the chimney, clear of the home button
+  for (let i = 0; i < 3; i++) { const k = (t * 0.6 + i / 3) % 1; G.globalAlpha = 1 - k; ell(x + 163 + Math.sin(t + i) * 10, y - 66 - k * 50, 16 + k * 14, 12 + k * 10, '#FFFFFF', 0, 3, 'rgba(59,63,92,0.3)'); }
+  G.globalAlpha = 1;
+  rr(x, y, w, h, 30); fillStroke('#E8413B', 6);
+  rr(x + 20, y + 20, w - 40, 110, 22); fillStroke('#FFF6E0', 4);
+  for (const d of [-1, 1]) { // the machine's eyes
+    const ex = x + w / 2 + d * 45, ey = y + 70;
+    if (mood === 'happy') { G.beginPath(); G.arc(ex, ey + 6, 18, Math.PI * 1.1, Math.PI * 1.9); G.lineWidth = 7; G.strokeStyle = OUT; G.lineCap = 'round'; G.stroke(); }
+    else { ell(ex, ey, 20, 22, '#FFFFFF', 0, 4); ell(ex + (mood === 'oops' ? d * 4 : 4), ey + 3, 9, 10, OUT); }
+  }
+  if (mood === 'oops') { G.beginPath(); G.arc(x + w / 2, y + 112, 12, 0, Math.PI * 2); fillStroke(OUT); }
+  else { G.beginPath(); G.arc(x + w / 2, y + 100, 18, 0.2, Math.PI - 0.2); G.lineWidth = 6; G.strokeStyle = OUT; G.lineCap = 'round'; G.stroke(); }
+  const needle = mood === 'happy' ? Math.sin(t * 12) * 0.9 : Math.sin(t * 2) * 0.3; // the gauge
+  G.beginPath(); G.arc(x + 60, y + 172, 32, 0, Math.PI * 2); fillStroke('#FFFFFF', 4);
+  line([x + 60, y + 172, x + 60 + Math.sin(needle) * 24, y + 172 - Math.cos(needle) * 24], 5, OUT);
+  rr(x + 120, y + 146, 80, 56, 14); fillStroke('#7A2E2A', 4); // the mouth the cookies come out of
+}
+function drawBelt(b, t, moving) {
+  rr(b.x0 - 30, b.y + 40, b.x1 - b.x0 + 70, 46, 23); fillStroke('#6B7385', 5);
+  for (let i = 0; i < 18; i++) { // rollers, turning when the belt runs
+    const x = b.x0 - 10 + i * ((b.x1 - b.x0 + 40) / 17), a = moving ? t * 10 : 0;
+    G.beginPath(); G.arc(x, b.y + 63, 15, 0, Math.PI * 2); fillStroke('#B0B8C8', 3);
+    line([x + Math.cos(a) * 11, b.y + 63 + Math.sin(a) * 11, x - Math.cos(a) * 11, b.y + 63 - Math.sin(a) * 11], 4, '#6B7385');
+  }
+  rr(b.x0 - 30, b.y + 30, b.x1 - b.x0 + 70, 16, 8); fillStroke('#3B3F5C', 0);
+  for (const lx of [b.x0 + 40, b.x1 - 40]) { rr(lx - 10, b.y + 80, 20, H - 250 - b.y - 80 + 30, 6); fillStroke('#8A93A8', 4); } // legs
+}
+function drawBox(n, t) { // the cookie box on the right: one cookie per puzzle solved
+  const B = boxRect();
+  rr(B.x, B.y, B.w, B.h, 16); fillStroke('#D9A066', 5);
+  poly([B.x, B.y, B.x + 30, B.y - 34, B.x + B.w - 30, B.y - 34, B.x + B.w, B.y], '#E8B97A', 5);
+  for (let i = 0; i < 10; i++) {
+    const cx = B.x + 22 + (i % 5) * 34, cy = B.y + 42 + Math.floor(i / 5) * 56;
+    G.beginPath(); G.arc(cx, cy, 15, 0, Math.PI * 2); fillStroke('rgba(120,70,30,0.25)');
+    if (i < n) drawCookie(['circle-choc', 'heart-berry', 'star-vanilla', 'square-mint'][i % 4], cx, cy, 14);
+  }
+}
+/** A round sticker; the picture on it changes with how many have been collected. */
+function drawSticker(x, y, r, k) {
+  starPath(x, y, r, r * 0.84, 0, 12); fillStroke(['#E8413B', '#F59AB5', '#F2B630', '#4DB84A'][k % 4], 4);
+  G.beginPath(); G.arc(x, y, r * 0.68, 0, Math.PI * 2); fillStroke('#FFFDF5', 3);
+  drawCookie(['circle-choc', 'heart-berry', 'star-vanilla', 'square-mint'][k % 4], x, y, r * 0.46);
+}
+
+
+// ---- Buttons and icons --------------------------------------------------------------------
+function bigButton(R, col) {
+  const dark = shade(col);
+  rr(R.x, R.y + 8, R.w, R.h, Math.min(R.w, R.h) / 2.6); G.fillStyle = dark; G.fill();
+  rr(R.x, R.y, R.w, R.h, Math.min(R.w, R.h) / 2.6); G.fillStyle = col; G.fill();
+  G.lineWidth = 5; G.strokeStyle = dark; G.stroke();
+}
+function iconHouse(cx, cy, s) {
+  poly([cx - s * 0.5, cy - s * 0.02, cx, cy - s * 0.48, cx + s * 0.5, cy - s * 0.02], '#fff');
+  rr(cx - s * 0.34, cy - s * 0.08, s * 0.68, s * 0.5, 4); G.fillStyle = '#fff'; G.fill();
+  rr(cx - s * 0.1, cy + s * 0.12, s * 0.2, s * 0.3, 3); G.fillStyle = '#E89A2E'; G.fill();
+}
+function iconSpeaker(cx, cy, s, off) {
+  poly([cx - s * 0.42, cy - s * 0.14, cx - s * 0.2, cy - s * 0.14, cx + s * 0.06, cy - s * 0.38,
+        cx + s * 0.06, cy + s * 0.38, cx - s * 0.2, cy + s * 0.14, cx - s * 0.42, cy + s * 0.14], '#fff');
+  if (off) { line([cx + s * 0.18, cy - s * 0.18, cx + s * 0.44, cy + s * 0.18], 7, '#fff'); line([cx + s * 0.44, cy - s * 0.18, cx + s * 0.18, cy + s * 0.18], 7, '#fff'); }
+  else for (const k of [0.22, 0.38]) { G.beginPath(); G.arc(cx + s * 0.04, cy, s * k, -0.9, 0.9); G.lineWidth = 6; G.strokeStyle = '#fff'; G.lineCap = 'round'; G.stroke(); }
+}
+function iconPlay(cx, cy, s) { poly([cx - s * 0.3, cy - s * 0.4, cx + s * 0.42, cy, cx - s * 0.3, cy + s * 0.4], '#fff'); }
+function iconReplay(cx, cy, s) {
+  G.beginPath(); G.arc(cx, cy, s * 0.36, -Math.PI * 0.35, Math.PI * 1.35);
+  G.lineWidth = s * 0.16; G.strokeStyle = '#fff'; G.lineCap = 'round'; G.stroke();
+  const a = -Math.PI * 0.35, ex = cx + Math.cos(a) * s * 0.36, ey = cy + Math.sin(a) * s * 0.36;
+  poly([ex - s * 0.2, ey - s * 0.12, ex + s * 0.16, ey - s * 0.2, ex + s * 0.04, ey + s * 0.18], '#fff');
+}
+function iconStart(cx, cy, s) { // |◀◀ "back to the very start"
+  rr(cx - s * 0.46, cy - s * 0.36, s * 0.14, s * 0.72, s * 0.05); G.fillStyle = '#fff'; G.fill();
+  poly([cx - s * 0.3, cy, cx + s * 0.06, cy - s * 0.36, cx + s * 0.06, cy + s * 0.36], '#fff');
+  poly([cx + s * 0.04, cy, cx + s * 0.42, cy - s * 0.36, cx + s * 0.42, cy + s * 0.36], '#fff');
+}
+function iconBin(cx, cy, s) { // clear all cards
+  rr(cx - s * 0.3, cy - s * 0.2, s * 0.6, s * 0.62, s * 0.08); G.fillStyle = '#fff'; G.fill();
+  rr(cx - s * 0.4, cy - s * 0.34, s * 0.8, s * 0.12, s * 0.05); G.fill();
+  rr(cx - s * 0.1, cy - s * 0.44, s * 0.2, s * 0.1, s * 0.04); G.fill();
+  for (const d of [-0.13, 0, 0.13]) line([cx + d * s, cy - s * 0.08, cx + d * s, cy + s * 0.3], s * 0.05, '#8A93A8');
+}
+function iconCheck(cx, cy, s) { line([cx - s * 0.38, cy, cx - s * 0.1, cy + s * 0.3, cx + s * 0.42, cy - s * 0.32], s * 0.18, '#fff'); }
+function iconCross(cx, cy, s) { line([cx - s * 0.34, cy - s * 0.34, cx + s * 0.34, cy + s * 0.34], s * 0.18, '#fff'); line([cx + s * 0.34, cy - s * 0.34, cx - s * 0.34, cy + s * 0.34], s * 0.18, '#fff'); }
+function drawCorner() {
+  const h = homeBtn(), m = muteBtn();
+  bigButton(h, '#FFB547'); iconHouse(h.x + h.w / 2, h.y + h.h / 2 + 4, 60);
+  bigButton(m, '#7FC8F0'); iconSpeaker(m.x + m.w / 2, m.y + m.h / 2, 64, muted);
+}
+
+// ---- Sound: Web Audio chirps, voice clips, mute ------------------------------------------
+let audio = null, muted = false;
+function startAudio() {
+  if (!audio) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC && !window.GAME_AUDIO) return;
+    const ac = window.GAME_AUDIO || new AC(); // a check may inject one
+    const out = ac.createGain(); out.gain.value = muted ? 0 : tune.volume;
+    out.connect(ac.destination);
+    const voiceOut = ac.createGain(); voiceOut.gain.value = tune.voiceVolume; voiceOut.connect(out);
+    audio = { ac, out, voiceOut };
+    decodeVoices();
+  }
+  if (audio.ac.state === 'suspended' && audio.ac.resume) audio.ac.resume();
+}
+function setMuted(m) { if (window.Reward) Reward.setMuted(m);
+  muted = m; if (audio) { audio.out.gain.value = m ? 0 : tune.volume; audio.voiceOut.gain.value = tune.voiceVolume; }
+  if (m) stopVoice();
+}
+addEventListener('tune', () => setMuted(muted));
+function chirp(f1, f2, dur, type = 'sine', vol = 0.25, delay = 0) {
+  if (!audio || muted || !audio.ac.createOscillator) return;
+  const t = audio.ac.currentTime + delay, o = audio.ac.createOscillator(), g = audio.ac.createGain();
+  o.type = type; o.frequency.setValueAtTime(f1, t); o.frequency.exponentialRampToValueAtTime(f2, t + dur);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.015);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(audio.out); o.start(t); o.stop(t + dur + 0.02);
+}
+const SFX = {
+  tap() { chirp(660, 880, 0.06, 'sine', 0.15); },
+  right() { chirp(523, 1046, 0.12, 'triangle', 0.18); chirp(784, 1568, 0.1, 'sine', 0.1, 0.08); },
+  plop() { chirp(400, 700, 0.08, 'triangle', 0.16); },
+  wrong() { chirp(300, 180, 0.2, 'sine', 0.14); },
+  belt() { for (let i = 0; i < 6; i++) chirp(180, 150, 0.05, 'square', 0.05, i * 0.18); },
+  win() { [784, 988, 1318].forEach((f, i) => chirp(f, f, 0.2, 'triangle', 0.18, i * 0.14)); },
+  fanfare() { [523, 659, 784, 659, 784, 1046].forEach((f, i) => chirp(f, f * 1.01, 0.22, 'triangle', 0.2, i * 0.12)); },
+};
+
+
+// Voice: neural-voice mp3 clips packed in voice.js. A clip that is missing or will not decode
+// falls back to the browser's speech.
+const VOICE_DATA = window.VOICE || {}, VOICE_TEXT = window.VOICE_TEXT || {};
+const clips = {}; // key -> { buf, from, len } with the silence trimmed off both ends
+let voiceSources = [], voiceDecoding = false;
+const VOICE_FIRST = ['hello', 'howto', 'right1', 'right2', 'wrong1', 'wrong2', 'hint', 'next'];
+
+function b64ToBuf(s) { const bin = atob(s), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u.buffer; }
+function trimClip(buf) {
+  const d = buf.getChannelData(0), th = 0.012, pad = Math.round(buf.sampleRate * 0.03);
+  let a = 0, b = d.length - 1;
+  while (a < b && Math.abs(d[a]) < th) a++;
+  while (b > a && Math.abs(d[b]) < th) b--;
+  a = Math.max(0, a - pad); b = Math.min(d.length - 1, b + pad);
+  return { buf, from: a / buf.sampleRate, len: Math.max(0.05, (b - a) / buf.sampleRate) };
+}
+function decodeVoices() { // one clip at a time, the first lines first, so an old tablet never stalls
+  if (voiceDecoding || !audio || !audio.ac.decodeAudioData) return; voiceDecoding = true;
+  const keys = VOICE_FIRST.filter(k => VOICE_DATA[k]).concat(Object.keys(VOICE_DATA).filter(k => !VOICE_FIRST.includes(k)));
+  let i = 0;
+  const next = () => {
+    if (i >= keys.length) return;
+    const k = keys[i++];
+    let done = false;
+    const go = () => { if (!done) { done = true; next(); } };
+    const ok = b => { try { clips[k] = trimClip(b); } catch (e) { /* skip this clip */ } go(); };
+    try {
+      const p = audio.ac.decodeAudioData(b64ToBuf(VOICE_DATA[k]), ok, go);
+      if (p && p.catch) p.catch(go);
+    } catch (e) { go(); }
+  };
+  next();
+}
+let ttsVoice = null, ttsUnlocked = false;
+const canSpeak = 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window;
+function pickVoice() {
+  if (!canSpeak) return;
+  const re = LANG === 'en' ? /^en/i : /^ko/i;
+  const vs = speechSynthesis.getVoices().filter(v => re.test(v.lang));
+  ttsVoice = vs.find(v => /yuna|google|samsung|neural|samantha/i.test(v.name)) || vs[0] || null;
+}
+if (canSpeak) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
+function unlockTTS() { // iOS speaks only after a first utterance inside a tap
+  if (ttsUnlocked || !canSpeak) return; ttsUnlocked = true;
+  try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch (e) { /* clips still play */ }
+}
+function stopVoice() {
+  for (const s of voiceSources) { try { s.stop(); } catch (e) { /* already ended */ } }
+  voiceSources = [];
+  if (canSpeak) { try { speechSynthesis.cancel(); } catch (e) { /* none */ } }
+}
+/** Speaks the clips in order; returns about how long that takes, in seconds. */
+function speak(keys) {
+  keys = keys.filter(k => k && VOICE_TEXT[k] !== undefined);
+  const words = keys.map(k => VOICE_TEXT[k]).join(' ');
+  events.push({ type: 'say', keys: keys.join(','), text: words });
+  stopVoice();
+  const guess = 0.3 + words.length * (LANG === 'en' ? 0.065 : 0.11);
+  if (muted || !keys.length) return guess;
+  if (audio && keys.every(k => clips[k])) {
+    const t0 = audio.ac.currentTime + 0.03; let t = t0;
+    for (const k of keys) {
+      const c = clips[k], src = audio.ac.createBufferSource();
+      src.buffer = c.buf; src.connect(audio.voiceOut); src.start(t, c.from, c.len);
+      voiceSources.push(src); t += c.len + tune.voiceGap;
+    }
+    return t - t0;
+  }
+  if (canSpeak) {
+    try {
+      const u = new SpeechSynthesisUtterance(words);
+      u.lang = LANG === 'en' ? 'en-US' : 'ko-KR'; if (ttsVoice) u.voice = ttsVoice; u.rate = 0.9; u.pitch = 1.15;
+      speechSynthesis.speak(u);
+    } catch (e) { /* silent: the game still plays */ }
+  }
+  return guess;
+}
+
+// ---- Save: localStorage only, no account -------------------------------------------------
+function loadSave() {
+  const fresh = { stickers: 0 };
+  if (CHECKED) return fresh;
+  try { const s = JSON.parse(localStorage.getItem(SAVE_KEY)); if (s && typeof s.stickers === 'number') return Object.assign(fresh, s); } catch (e) { /* fresh */ }
+  return fresh;
+}
+function persist() { if (CHECKED) return; try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch (e) { /* private mode: play on */ } }
+/** Starts over from the very beginning: every sticker is cleared. */
+function resetProgress() {
+  save = { stickers: 0 };
+  if (window.Reward) Reward.reset(GAME_ID);
+  if (!CHECKED) { try { localStorage.removeItem(SAVE_KEY); } catch (e) { /* private mode */ } }
+  events.push({ type: 'reset' });
+}
+let save = loadSave();
+/** Stickers on the board now: a full board shows full until the next sticker starts a new one. */
+const onBoard = () => save.stickers === 0 ? 0 : ((save.stickers - 1) % tune.boardSize) + 1;
+
+
+// ---- Input: taps (Pointer Events), plus keys for checks -----------------------------------
+const down = new Set(), hit = new Set(), taps = [];
+const pressed = code => hit.has(code);
+addEventListener('keydown', e => {
+  startAudio();
+  if (!e.repeat) { down.add(e.code); hit.add(e.code); }
+  if (e.code === 'Space' || e.code.startsWith('Arrow') || e.code === 'Backspace') e.preventDefault();
+});
+addEventListener('keyup', e => down.delete(e.code));
+canvas.addEventListener('pointerdown', e => {
+  e.preventDefault(); startAudio(); unlockTTS();
+  const r = canvas.getBoundingClientRect();
+  taps.push({ x: (e.clientX - r.left) / r.width * W, y: (e.clientY - r.top) / r.height * H });
+});
+addEventListener('blur', () => down.clear());
+for (const ev of ['gesturestart', 'dblclick', 'contextmenu', 'selectstart']) document.addEventListener(ev, e => e.preventDefault());
+document.addEventListener('touchmove', e => e.preventDefault(), { passive: false });
+function cornerTap(t) { // true when a corner button took the tap
+  if (inside(t, muteBtn())) { setMuted(!muted); SFX.tap(); return true; }
+  if (inside(t, homeBtn())) { goHome(); return true; }
+  return false;
+}
+function goHome() {
+  stopVoice(); SFX.tap();
+  if (scene === 'title') { events.push({ type: 'hub' }); if (!CHECKED) location.href = HUB_URL; }
+  else toTitle();
+}
+
+// ---- The puzzle --------------------------------------------------------------------------
+let scene, state;
+function reset() {
+  seed = Number(params.get('seed')) || CONFIG.seed;
+  state = {
+    t: 0, phase: 'enter', phaseT: 0, pi: 0, row: [], open: [], misses: 0, hintOn: false, solved: 0,
+    fly: null, bounce: null, mood: 'idle', particles: [], confirm: false, sticker: null, rewardFull: false,
+    saidAgain: false, waitUntil: 0,
+  };
+}
+const puzzle = () => PUZZLES[state.pi];
+function setPhase(p) { state.phase = p; state.phaseT = 0; events.push({ type: 'phase', phase: p, puzzle: state.pi }); }
+function setupPuzzle(pi) {
+  const P = PUZZLES[pi];
+  state.pi = pi; state.misses = 0; state.hintOn = !!P.hint; state.fly = null; state.bounce = null; state.mood = 'idle';
+  state.row = Array.from({ length: P.show }, (_, i) => P.unit[i % P.unit.length]);
+  state.open = P.blanks.slice(); // question marks still to fill, left to right
+}
+/** The cookie that goes in the next question mark. */
+const answer = () => state.row[state.open[0]];
+function startRound() { reset(); scene = 'play'; setupPuzzle(0); setPhase('enter'); }
+function introKeys() { const P = puzzle(); return P.intro === 'hello' ? ['hello', 'howto'] : (P.intro ? [P.intro] : []); }
+const editing = () => state.phase === 'edit';
+function pick(j) {
+  if (!editing() || state.fly || state.bounce) return;
+  const P = puzzle(), tok = P.choices[j], R = choiceRect(j), from = { x: R.x + R.w / 2, y: R.y + R.h / 2 };
+  events.push({ type: 'pick', choice: tok, right: tok === answer() });
+  if (tok === answer()) {
+    SFX.right(); state.fly = { tok, from, to: beltGeo().slot(state.open[0]), t: 0 };
+  } else {
+    SFX.wrong(); state.bounce = { j, t: 0 }; state.mood = 'oops'; state.misses += 1;
+    const hintNow = !state.hintOn && state.misses >= tune.hintAfterMisses;
+    if (hintNow) state.hintOn = true;
+    speak(['wrong' + (1 + (state.misses - 1) % 2)].concat(hintNow ? ['hint'] : []));
+  }
+}
+function landed() {
+  state.open.shift(); state.fly = null; SFX.plop();
+  const b = beltGeo(), s = b.slot(puzzle().blanks[puzzle().blanks.length - state.open.length - 1]);
+  burst(s.x, s.y, ['#FFD23F', '#FF8FA8', '#FFFFFF'], 12);
+  if (state.open.length) { speak(['next']); return; }
+  state.solved += 1; state.mood = 'happy'; setPhase('win'); SFX.win();
+  state.waitUntil = Math.max(tune.winTime, speak(['right' + (1 + Math.floor(rng() * 3))]) + 0.2);
+  events.push({ type: 'win', puzzle: state.pi });
+}
+function burst(x, y, cols, n = 20) {
+  for (let i = 0; i < n; i++) {
+    const a = rng() * Math.PI * 2, v = 160 + rng() * 320;
+    state.particles.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 200, life: 0.7 + rng() * 0.6, col: cols[i % cols.length], star: i % 2 === 0, r: 6 + rng() * 8 });
+  }
+}
+function moveParticles(dt) {
+  for (const p of state.particles) { p.life -= dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 800 * dt; }
+  state.particles = state.particles.filter(p => p.life > 0);
+}
+function drawParticles() {
+  for (const p of state.particles) {
+    G.globalAlpha = clamp(p.life, 0, 1);
+    if (p.star) { starPath(p.x, p.y, p.r * 1.4, p.r * 0.6, p.life * 4); fillStroke(p.col, 2); }
+    else { heartPath(p.x, p.y, p.r * 1.4); fillStroke(p.col, 2); }
+  }
+  G.globalAlpha = 1;
+}
+function finishRound() {
+  save.stickers += 1; persist();
+  state.rewardFull = !!(window.Reward && Reward.earn(GAME_ID, { board: tune.boardSize, total: save.stickers }).full);
+  scene = 'results'; state.t = 0; state.sticker = { k: save.stickers - 1, t: 0 }; state.saidAgain = false;
+  SFX.fanfare(); burst(W / 2, 120, ['#FFD23F', '#F59AB5', '#8FD9A8'], 30);
+  state.waitUntil = speak(['boxFull', 'done']) + 0.5;
+  events.push({ type: 'results', stickers: save.stickers, full: state.rewardFull });
+}
+function toTitle() { scene = 'title'; state.confirm = false; state.t = 0; speak(['title']); }
+
+function updatePlay(dt) {
+  state.t += dt; state.phaseT += dt;
+  for (const t of taps) {
+    if (cornerTap(t)) continue;
+    if (!editing()) continue;
+    const j = puzzle().choices.findIndex((_, i) => inside(t, choiceRect(i)));
+    if (j >= 0) { pick(j); continue; }
+    const b = beltGeo();
+    if (t.y > b.y - b.cs && t.y < b.y + b.cs && t.x > b.x0 && t.x < b.x1) speak(introKeys().length ? introKeys() : ['howto']);
+  }
+  for (let n = 1; n <= 3; n++) if (pressed('Digit' + n)) pick(n - 1);
+  if (state.fly) { state.fly.t += dt; if (state.fly.t >= tune.flyTime) landed(); }
+  if (state.bounce) { state.bounce.t += dt; if (state.bounce.t >= tune.bounceTime) { state.bounce = null; state.mood = 'idle'; } }
+  const P = state.phase;
+  if (P === 'enter') {
+    if (state.phaseT >= tune.enterTime) { setPhase('edit'); speak(introKeys()); }
+  } else if (P === 'win') {
+    if (state.phaseT >= state.waitUntil) { setPhase('roll'); SFX.belt(); }
+  } else if (P === 'roll') {
+    if (state.phaseT >= tune.beltTime) {
+      if (state.pi + 1 >= PUZZLES.length) finishRound();
+      else { setupPuzzle(state.pi + 1); setPhase('enter'); }
+    }
+  }
+  moveParticles(dt);
+}
+
+function drawPlay() {
+  G.drawImage(bg, 0, 0, W, H);
+  const b = beltGeo(), t = state.t, P = puzzle(), ph = state.phase;
+  const moving = ph === 'enter' || ph === 'roll';
+  drawBelt(b, t, moving);
+  drawBox(state.solved - (ph === 'roll' && state.phaseT < tune.beltTime * 0.7 ? 1 : 0), t);
+  // the row: rolling in from the machine, sitting still, or rolling off into the box
+  let off = 0;
+  if (ph === 'enter') off = -(1 - ease(clamp(state.phaseT / tune.enterTime, 0, 1))) * (b.x1 - b.x0 + 40);
+  if (ph === 'roll') off = ease(clamp(state.phaseT / tune.beltTime, 0, 1)) * (b.x1 - b.x0 + 140);
+  const hint = state.hintOn && editing();
+  G.save(); G.beginPath(); G.rect(b.x0 - 20, 0, b.x1 - b.x0 + 60, H); G.clip();
+  if (hint) { // the repeating groups, boxed in turn
+    const u = P.unit.length;
+    for (let g0 = 0; g0 < P.show; g0 += u) {
+      const a = b.slot(g0), z = b.slot(Math.min(P.show, g0 + u) - 1);
+      rr(a.x - b.gap / 2 + 4 + off, b.y - b.cs * 0.62, z.x - a.x + b.gap - 8, b.cs * 1.24, 26);
+      G.fillStyle = (g0 / u) % 2 ? `rgba(255,214,60,${0.3 + 0.2 * Math.sin(t * 6)})` : `rgba(127,200,240,${0.3 + 0.2 * Math.sin(t * 6)})`; G.fill();
+      G.lineWidth = 4; G.strokeStyle = 'rgba(59,63,92,0.35)'; G.stroke();
+    }
+  }
+  state.row.forEach((tok, i) => {
+    const s = b.slot(i), x = s.x + off;
+    if (state.open.includes(i)) { // a question mark, waiting
+      G.beginPath(); G.arc(x, s.y, b.cs * 0.46, 0, Math.PI * 2); G.setLineDash([9, 7]); fillStroke('rgba(255,255,255,0.8)', 4, 'rgba(59,63,92,0.5)'); G.setLineDash([]);
+      text('?', x, s.y + 3, b.cs * 0.55, i === state.open[0] ? '#E8413B' : 'rgba(59,63,92,0.5)');
+    } else drawCookie(tok, x, s.y, b.cs * 0.46);
+  });
+  G.restore();
+  drawMachine(b, state.mood, t);
+  // the cookies to pick from, on plates
+  P.choices.forEach((tok, j) => {
+    let R = choiceRect(j); const dim = !editing();
+    if (state.bounce && state.bounce.j === j) { const k = state.bounce.t / tune.bounceTime; R = Object.assign({}, R, { x: R.x + Math.sin(k * Math.PI * 6) * 14 * (1 - k), y: R.y - Math.sin(k * Math.PI) * 40 }); }
+    if (hint && tok === answer()) { rr(R.x - 10, R.y - 10, R.w + 20, R.h + 28, 50); G.fillStyle = `rgba(255,214,60,${0.55 + 0.35 * Math.sin(t * 8)})`; G.fill(); }
+    G.globalAlpha = dim ? 0.55 : 1;
+    bigButton(R, '#FFFFFF');
+    const flying = state.fly && state.fly.tok === tok && j === P.choices.indexOf(tok);
+    if (!flying) drawCookie(tok, R.x + R.w / 2, R.y + R.h / 2, 54);
+    G.globalAlpha = 1;
+  });
+  if (state.fly) { // the right cookie on its way to the belt
+    const k = ease(clamp(state.fly.t / tune.flyTime, 0, 1)), f = state.fly;
+    drawCookie(f.tok, f.from.x + (f.to.x - f.from.x) * k, f.from.y + (f.to.y - f.from.y) * k - Math.sin(k * Math.PI) * 120, 54 + (b.cs * 0.46 - 54) * k);
+  }
+  drawParticles();
+  const n = PUZZLES.length, gap = 46, x0 = W / 2 - (n - 1) * gap / 2; // one star per puzzle, top centre
+  for (let i = 0; i < n; i++) { starPath(x0 + i * gap, 70, 20, 9); fillStroke(i < state.solved ? '#FFD23F' : 'rgba(255,255,255,0.75)', 4, i < state.solved ? '#C98B1E' : 'rgba(59,63,92,0.3)'); }
+  drawCorner();
+}
+
+// ---- Title, results, start over -----------------------------------------------------------
+const startBtn = () => ({ x: W / 2 - 150, y: H * 0.42, w: 300, h: 170 });
+const confirmBtn = i => ({ x: W / 2 - 230 + i * 260, y: H / 2 + 20, w: 200, h: 140 });
+const resultBtn = i => ({ x: W / 2 - 230 + i * 260, y: H - 170, w: 200, h: 136 });
+function updateTitle(dt) {
+  state.t += dt;
+  for (const t of taps) {
+    if (state.confirm) {
+      if (inside(t, confirmBtn(0))) { state.confirm = false; resetProgress(); SFX.fanfare(); speak(['resetDone']); }
+      else if (inside(t, confirmBtn(1))) { state.confirm = false; SFX.tap(); stopVoice(); }
+      continue;
+    }
+    if (cornerTap(t)) continue;
+    if (inside(t, resetBtn())) { SFX.tap(); state.confirm = true; speak(['resetAsk']); continue; }
+    if (inside(t, startBtn())) { SFX.tap(); startRound(); return; }
+  }
+  if (!state.confirm && (pressed('Enter') || pressed('Space'))) startRound();
+}
+function drawTitle() {
+  G.drawImage(bg, 0, 0, W, H);
+  const t = state.t, y0 = H - 150, toks = ['circle-choc', 'heart-berry', 'star-vanilla', 'square-mint'];
+  rr(140, y0 + 40, 1000, 40, 20); fillStroke('#6B7385', 5);
+  for (let i = 0; i < 9; i++) { const x = 140 + ((i * 125 + t * 70) % 1125) - 40; if (x > 120 && x < 1140) drawCookie(toks[i % 4], x, y0, 46); }
+  const size = LANG === 'en' ? 100 : 110, cols = ['#E8413B', '#F2994A', '#F2B630', '#4DB84A', '#2F9BE0', '#9B6BDE'];
+  G.font = `bold ${size}px ${FONT}`;
+  const chars = [...TITLE], widths = chars.map(c => G.measureText(c).width), total = widths.reduce((a, b) => a + b, 0);
+  let x = W / 2 - total / 2; const y = H * 0.2;
+  chars.forEach((c, i) => { text(c, x + widths[i] / 2, y + Math.sin(t * 3 + i * 0.6) * 5, size, cols[i % cols.length], 'center', '#FFFFFF'); x += widths[i]; });
+  const sb = startBtn(); bigButton(sb, '#4DB84A'); iconPlay(sb.x + sb.w / 2, sb.y + sb.h / 2, 100);
+  const n = tune.boardSize, have = onBoard(), stx = W / 2 - (n - 1) * 22; // this sticker board so far
+  for (let i = 0; i < n; i++) { if (i < have) drawSticker(stx + i * 44, sb.y - 40, 19, save.stickers - have + i); else { G.beginPath(); G.arc(stx + i * 44, sb.y - 40, 15, 0, Math.PI * 2); fillStroke('rgba(255,255,255,0.7)', 3, 'rgba(59,63,92,0.25)'); } }
+  drawCorner();
+  const rb = resetBtn(); bigButton(rb, '#B39DDB'); iconStart(rb.x + rb.w / 2, rb.y + rb.h / 2, 64);
+  if (state.confirm) drawConfirm();
+}
+function drawConfirm() { // start over? the stickers that would go, then a big check and a big cross
+  G.fillStyle = 'rgba(30,35,60,0.55)'; G.fillRect(0, 0, W, H);
+  rr(W / 2 - 330, H / 2 - 230, 660, 430, 40); fillStroke('#FFFDF5', 6);
+  const n = Math.min(save.stickers, 5);
+  for (let i = 0; i < n; i++) drawSticker(W / 2 - (n - 1) * 45 + i * 90, H / 2 - 120, 38, i);
+  if (!n) { const R = { x: W / 2 - 52, y: H / 2 - 172, w: 104, h: 104 }; bigButton(R, '#B39DDB'); iconStart(W / 2, H / 2 - 120, 64); }
+  const Y = confirmBtn(0), N = confirmBtn(1);
+  bigButton(Y, '#4DB84A'); iconCheck(Y.x + Y.w / 2, Y.y + Y.h / 2, 80);
+  bigButton(N, '#E8413B'); iconCross(N.x + N.w / 2, N.y + N.h / 2, 70);
+}
+function updateResults(dt) {
+  state.t += dt; if (state.sticker) state.sticker.t += dt;
+  moveParticles(dt);
+  if (state.t >= state.waitUntil && !state.saidAgain) { state.saidAgain = true; if (!state.rewardFull) speak(['again']); }
+  for (const t of taps) {
+    if (cornerTap(t)) continue;
+    if (inside(t, resultBtn(0))) { SFX.tap(); startRound(); return; }
+    if (inside(t, resultBtn(1))) { goHome(); return; }
+  }
+  if (pressed('Enter')) startRound();
+}
+function drawResults() {
+  G.drawImage(bg, 0, 0, W, H);
+  const n = tune.boardSize, cols = Math.min(5, n), rows = Math.ceil(n / cols), have = onBoard(); // the sticker board
+  const cs = Math.min(136, (H - 380) / rows), bw = cols * cs + 40, bh = rows * cs + 40, bx = W / 2 - bw / 2, by = 150;
+  rr(bx, by, bw, bh, 32); fillStroke('#FFF6E0', 6, '#C98B55');
+  for (let i = 0; i < n; i++) {
+    const x = bx + 20 + (i % cols + 0.5) * cs, y = by + 20 + (Math.floor(i / cols) + 0.5) * cs, r = cs * 0.38;
+    G.beginPath(); G.arc(x, y, r * 0.92, 0, Math.PI * 2); G.setLineDash([8, 8]); fillStroke('rgba(255,255,255,0.8)', 4, 'rgba(59,63,92,0.3)'); G.setLineDash([]);
+    if (i < have - 1) drawSticker(x, y, r, save.stickers - have + i);
+    else if (i === have - 1 && state.sticker) { // the new one flies into its place
+      const k = clamp(state.sticker.t / 0.9, 0, 1), e = ease(k), sx = W / 2 + (x - W / 2) * e, sy = 60 + (y - 60) * e;
+      G.save(); G.translate(sx, sy); G.rotate((1 - e) * 5); G.scale(1 + (1 - e) * 0.8, 1 + (1 - e) * 0.8); drawSticker(0, 0, r, state.sticker.k); G.restore();
+    }
+  }
+  const A = resultBtn(0), B = resultBtn(1);
+  bigButton(A, '#4DB84A'); iconReplay(A.x + A.w / 2, A.y + A.h / 2, 90);
+  bigButton(B, '#FFB547'); iconHouse(B.x + B.w / 2, B.y + B.h / 2 + 6, 80);
+  drawParticles();
+  drawCorner();
+}
+
+const scenes = {
+  figures: { // every figure side by side with its name, for the outline check
+    update(dt) { state.t += dt; },
+    draw() {
+      G.drawImage(bg, 0, 0, W, H);
+      ['circle', 'star', 'heart', 'square'].forEach((sh, i) => ['choc', 'berry', 'vanilla', 'mint'].forEach((fl, j) => drawCookie(`${sh}-${fl}`, 420 + j * 120, 120 + i * 118, 48)));
+      drawCookie('circle-choc-small', 940, 120, 48); text('small', 940, 185, 22, OUT);
+      text('cookies', 600, 590, 24, OUT);
+      drawMachine({ y: 380 }, 'idle', 0);
+      drawSticker(1120, 300, 52, 0); drawSticker(1120, 440, 52, 1);
+    },
+  },
+  title: { update: updateTitle, draw: drawTitle },
+  play: { update: updatePlay, draw: drawPlay },
+  results: { update: updateResults, draw: drawResults },
+};
+
+
+// ---- Loop: fixed step, frame time clamped ---------------------------------------------
+function step() {
+  if (pressed('KeyM')) { setMuted(!muted); hit.delete('KeyM'); }
+  scenes[scene].update(STEP); hit.clear(); taps.length = 0;
+}
+let last, acc = 0, ALPHA = 1; // ALPHA: how far the frame is between the last two steps
+function tick() {
+  const now = clock.now();
+  acc += Math.min(now - last, 0.25); last = now; // a stall never fast-forwards the game
+  while (acc >= STEP) { step(); acc -= STEP; }
+  ALPHA = acc / STEP;
+  drawFrame();
+}
+function drawFrame() { G = ctx; scenes[scene].draw(); }
+function frame() { tick(); requestAnimationFrame(frame); }
+// A headless browser on a time budget runs timers but almost no animation frames: a timer
+// ticks when no frame has come for 100 ms on a visible page; a hidden tab stays paused.
+function timer() { if (document.visibilityState === 'visible' && clock.now() - last > 0.1) tick(); }
+
+// ---- What a check can read and drive (?manual=1 stops the loop; players never see it) ----
+window.game = {
+  get scene() { return scene; },
+  get state() { return state; },
+  press(code) { hit.add(code); },
+  hold(code, on) { on ? down.add(code) : down.delete(code); },
+  tap(x, y) { taps.push({ x, y }); },
+  get events() { return events; }, // the loop steps; a check empties it
+  step(n = 1, draw = true, alpha = 1) {
+    for (let i = 0; i < n; i++) step();
+    if (draw) { ALPHA = alpha; drawFrame(); }
+  },
+};
+
+addEventListener('resize', fit); fit();
+reset();
+scene = params.get('scene') || 'title';
+if (scene === 'play') { setupPuzzle(clamp(Number(params.get('lv')) || 0, 0, PUZZLES.length - 1)); state.solved = state.pi; setPhase('edit'); } // ?lv=7: open on puzzle 8
+if (params.get('hint') && scene === 'play') state.hintOn = true; // ?hint=1: the hint glow, for screenshots
+if (scene === 'results') { save.stickers = 3; state.sticker = { k: 2, t: 0 }; state.waitUntil = 0.8; } // ?scene=results: the sticker board
+last = clock.now();
+if (params.get('manual') === '1') drawFrame();
+else { requestAnimationFrame(frame); setInterval(timer, 50); }
+</script>
+<script>
+// Full screen: the first tap on this page hides the browser bars (from the home screen it is full already).
+// pointerup, not pointerdown: a touch counts as a user gesture only when it ends.
+(function () {
+  var d = document, el = d.documentElement, req = el.requestFullscreen || el.webkitRequestFullscreen;
+  if (!req || matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches || navigator.standalone) return;
+  d.addEventListener('pointerup', function () {
+    if (d.fullscreenElement || d.webkitFullscreenElement) return;
+    try { var p = req.call(el, { navigationUI: 'hide' }); if (p && p.catch) p.catch(function () {}); } catch (e) { /* not allowed here: stay as is */ }
+  }, { once: true, capture: true });
+})();
+</script>
+</body>
+</html>

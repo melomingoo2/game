@@ -1,0 +1,1089 @@
+<!doctype html>
+<!-- PROTOTYPE - NOT FOR PRODUCTION -->
+<!-- Question: 만 6세가 섞는 손맛과 색이 변하는 순간에 재미를 느끼고 세 가지 혼합색을 기억하게 되는가? -->
+<!-- Date: 2026-12-11 -->
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#CFEFE6">
+<meta name="title-en" content="Color Lab">
+<title>알록달록 색깔 실험실</title>
+<style>
+  html, body {
+    margin: 0; height: 100%; background: #CFEFE6; overflow: hidden;
+    touch-action: none; user-select: none; -webkit-user-select: none;
+    -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
+    overscroll-behavior: none;
+  }
+  #wrap {
+    position: fixed;
+    top: env(safe-area-inset-top, 0px); bottom: env(safe-area-inset-bottom, 0px);
+    left: env(safe-area-inset-left, 0px); right: env(safe-area-inset-right, 0px);
+    display: flex; align-items: center; justify-content: center;
+  }
+  canvas { display: block; touch-action: none; }
+  #rotate {
+    display: none; position: fixed; inset: 0; z-index: 10; background: #CFEFE6;
+    flex-direction: column; align-items: center; justify-content: center; gap: 24px;
+    font: bold 40px "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif; color: #4A3B52;
+  }
+  @media (orientation: portrait) { #rotate { display: flex; } }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="game"></canvas></div>
+<div id="rotate">
+  <svg width="220" height="180" viewBox="0 0 220 180" aria-hidden="true">
+    <rect x="70" y="10" width="80" height="140" rx="14" fill="#fff" stroke="#4A3B52" stroke-width="6" opacity="0.45"/>
+    <rect x="40" y="60" width="140" height="80" rx="14" fill="#8E4FC8" stroke="#4A3B52" stroke-width="6"/>
+    <path d="M160 30 q40 10 36 50" fill="none" stroke="#4A3B52" stroke-width="6" stroke-linecap="round"/>
+    <path d="M184 70 l12 12 l10 -16" fill="none" stroke="#4A3B52" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+  <div>가로로 돌려 주세요</div>
+</div>
+<script>
+// Language for the whole six-year service: picked on the hub and kept in localStorage
+// ('six-year.lang'); ?lang=ko or ?lang=en in the address picks it too, and is kept.
+window.LANG = (function () {
+  var q = new URLSearchParams(location.search).get('lang'), l = null;
+  try { if (q === 'ko' || q === 'en') localStorage.setItem('six-year.lang', q); l = localStorage.getItem('six-year.lang'); } catch (e) { l = q; }
+  return l === 'en' ? 'en' : 'ko';
+})();
+document.documentElement.lang = window.LANG;
+</script>
+<script src="config.js"></script>
+<script src="reward.js"></script>
+<script>document.write('<script src="' + (window.LANG === 'en' ? 'voice.en.js' : 'voice.js') + '"><\/script>');</script>
+<script>
+'use strict';
+// 알록달록 색깔 실험실 (Color Lab): colour mixing for ~6-year-olds. Animal customers order a
+// colour for their picture; the child pours two paint pots into a beaker, taps to stir, and the
+// new colour paints the picture. A wrong mix shows the colour it made and pours away: no failure.
+const LANG = window.LANG; // 'ko' or 'en'
+if (LANG === 'en') document.querySelector('#rotate div').textContent = 'Please turn sideways';
+
+// ---- Built to be checked ----------------------------------------------------------------
+const params = new URLSearchParams(location.search);
+const tune = new Proxy({}, { get: (_, k) => CONFIG[k].value }); // live: tune.pourTime is CONFIG.pourTime.value
+const STEP = 1 / 60;            // simulation step in seconds; motion is per second, never per frame
+let W = 1280, H = 720;          // logical size: W fixed, H follows the screen (720 at 16:9, 800 at 16:10, 960 at 4:3)
+const FONT = '"Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif';
+const TITLE = LANG === 'en' ? 'Color Lab' : '알록달록 색깔 실험실';
+const HUB_URL = '../index.html'; // the hub page: six-year/index.html, one folder up from six-year/<name>/
+const SAVE_KEY = 'color-lab.v1';
+const clock = window.GAME_CLOCK || { now: () => performance.now() / 1000 }; // a check may inject one
+const CHEAP = params.get('render') === 'cheap';
+const CHECKED = !!(window.GAME_CLOCK || navigator.webdriver); // a check: fresh save so runs repeat
+let seed;
+function rng() { // mulberry32; every gameplay random call reads this, never Math.random
+  seed = (seed + 0x6D2B79F5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), seed | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const ease = k => k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+const events = []; // window.game.events: anything the game wants a run to see
+
+// ---- Colour data (config.js) -------------------------------------------------------------
+const COL = window.COLORS, PAINTS = window.PAINTS, MISSIONS = window.MISSIONS;
+const NAME = LANG === 'en'
+  ? { red: 'red', yellow: 'yellow', blue: 'blue', white: 'white', black: 'black', orange: 'orange', green: 'green', purple: 'purple', pink: 'pink', skyblue: 'sky blue', lemon: 'light yellow', gray: 'gray', brown: 'brown', darkgreen: 'dark green', navy: 'navy' }
+  : { red: '빨강', yellow: '노랑', blue: '파랑', white: '하양', black: '검정', orange: '주황', green: '초록', purple: '보라', pink: '분홍', skyblue: '하늘색', lemon: '연노랑', gray: '회색', brown: '갈색', darkgreen: '진초록', navy: '남색' };
+/** What two paints make: the MIXES table, or the paint itself when both are the same. */
+function mixOf(a, b) {
+  if (a === b) return a;
+  return window.MIXES[[a, b].sort().join('+')] || a;
+}
+/** The two paints that make a colour, for the hint. */
+function recipe(c) {
+  for (const k in window.MIXES) if (window.MIXES[k] === c) return k.split('+');
+  return [c, c];
+}
+function rgb(hex) { const n = parseInt(hex.slice(1), 16); return [n >> 16, (n >> 8) & 255, n & 255]; }
+function lerpCol(a, b, k) {
+  const A = rgb(a), B = rgb(b);
+  return '#' + A.map((v, i) => Math.round(v + (B[i] - v) * k).toString(16).padStart(2, '0')).join('');
+}
+function shade(hex, f = 0.75) { const c = rgb(hex); return '#' + c.map(v => Math.round(v * f).toString(16).padStart(2, '0')).join(''); }
+
+// ---- Screen ---------------------------------------------------------------------------
+const wrap = document.getElementById('wrap');
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+let G = ctx; // the context the drawing helpers use: ctx, or a layer's while it is made
+let bg = null, bgPlain = null, tableImg = null; // the lab wall (with and without the shelf) and the table, drawn once per size
+function fit() { // fills the safe area at 4:3, 16:10 or 16:9
+  const aw = wrap.clientWidth || innerWidth, ah = wrap.clientHeight || innerHeight;
+  H = Math.round(Math.min(960, Math.max(720, W * ah / aw)));
+  const k = Math.min(aw / W, ah / H);
+  const r = Math.min(k * (devicePixelRatio || 1), 2.5);
+  canvas.width = Math.round(W * r); canvas.height = Math.round(H * r);
+  canvas.style.width = Math.round(W * k) + 'px'; canvas.style.height = Math.round(H * k) + 'px';
+  ctx.setTransform(r, 0, 0, r, 0, 0); ctx.imageSmoothingEnabled = true;
+  bg = makeLayer(r, () => drawWall(true)); bgPlain = makeLayer(r, () => drawWall(false)); tableImg = makeLayer(r, drawTable);
+}
+function makeLayer(r, fn) {
+  const c = document.createElement('canvas');
+  c.width = Math.round(W * r); c.height = Math.round(H * r);
+  const g = c.getContext('2d'); g.setTransform(r, 0, 0, r, 0, 0);
+  const old = G; G = g; fn(); G = old;
+  return c;
+}
+const OUT = '#4A3B52'; // outline colour of every figure
+function text(s, x, y, size, c, align = 'center', outline = null) {
+  G.font = `bold ${size}px ${FONT}`; G.textAlign = align; G.textBaseline = 'middle';
+  if (outline) { G.lineJoin = 'round'; G.lineWidth = size * 0.2; G.strokeStyle = outline; G.strokeText(s, x, y); }
+  G.fillStyle = c; G.fillText(s, x, y);
+}
+function rr(x, y, w, h, r) { // rounded rect path (no ctx.roundRect: older iPads)
+  r = Math.min(r, w / 2, h / 2);
+  G.beginPath(); G.moveTo(x + r, y);
+  G.arcTo(x + w, y, x + w, y + h, r); G.arcTo(x + w, y + h, x, y + h, r);
+  G.arcTo(x, y + h, x, y, r); G.arcTo(x, y, x + w, y, r); G.closePath();
+}
+function fillStroke(col, lw = 0, stroke = OUT) {
+  if (col) { G.fillStyle = col; G.fill(); }
+  if (lw) { G.lineWidth = lw; G.strokeStyle = stroke; G.lineJoin = 'round'; G.stroke(); }
+}
+function ell(x, y, rx, ry, col, rot = 0, lw = 0, stroke = OUT) { G.beginPath(); G.ellipse(x, y, Math.abs(rx), Math.abs(ry), rot, 0, Math.PI * 2); fillStroke(col, lw, stroke); }
+function poly(pts, col, lw = 0, stroke = OUT) {
+  G.beginPath(); G.moveTo(pts[0], pts[1]);
+  for (let i = 2; i < pts.length; i += 2) G.lineTo(pts[i], pts[i + 1]);
+  G.closePath(); fillStroke(col, lw, stroke);
+}
+function line(pts, lw, col) {
+  G.beginPath(); G.moveTo(pts[0], pts[1]);
+  for (let i = 2; i < pts.length; i += 2) G.lineTo(pts[i], pts[i + 1]);
+  G.lineWidth = lw; G.strokeStyle = col; G.lineCap = 'round'; G.lineJoin = 'round'; G.stroke();
+}
+function starPath(x, y, R, r, rot = 0, n = 5) {
+  G.beginPath();
+  for (let i = 0; i < n * 2; i++) {
+    const a = rot - Math.PI / 2 + i * Math.PI / n, d = i % 2 ? r : R;
+    G.lineTo(x + Math.cos(a) * d, y + Math.sin(a) * d);
+  }
+  G.closePath();
+}
+function dropPath(x, y, r) { // a paint drop: round bottom, pointed top
+  G.beginPath(); G.moveTo(x, y - r * 1.7);
+  G.bezierCurveTo(x + r * 0.35, y - r * 1.1, x + r, y - r * 0.55, x + r, y);
+  G.arc(x, y, r, 0, Math.PI);
+  G.bezierCurveTo(x - r, y - r * 0.55, x - r * 0.35, y - r * 1.1, x, y - r * 1.7);
+  G.closePath();
+}
+function drawDrop(x, y, r, col) {
+  dropPath(x, y, r); fillStroke(col, Math.max(3, r * 0.12));
+  ell(x - r * 0.38, y - r * 0.2, r * 0.16, r * 0.3, 'rgba(255,255,255,0.7)', 0.4);
+}
+
+// ---- Layout (logical px; everything stands on the table, so it hangs from the bottom) ----
+const tableTop = () => H - 250;                      // back edge of the table
+function beakerBox() { const w = 230, h = 250, bottom = H - 236; return { x: 640 - w / 2, y: bottom - h, w, h, cx: 640, bottom }; }
+function potHome(i, n) { return { cx: 640 + (i - (n - 1) / 2) * 190, base: H - 50, w: 136, h: 150 }; }
+function potRect(i, n) { const p = potHome(i, n); return { x: p.cx - p.w / 2 - 16, y: p.base - p.h - 16, w: p.w + 32, h: p.h + 32 }; }
+function boardBox() { const y = 150; return { x: 880, y, w: 330, h: tableTop() - 34 - y }; }
+const custSpot = () => ({ x: 200, base: tableTop() + 20, s: 86 });
+const homeBtn = () => ({ x: 24, y: 22, w: 104, h: 104 });
+const muteBtn = () => ({ x: W - 128, y: 22, w: 104, h: 104 });
+const resetBtn = () => ({ x: W - 256, y: 22, w: 104, h: 104 });
+const inside = (t, R) => t.x >= R.x && t.x <= R.x + R.w && t.y >= R.y && t.y <= R.y + R.h;
+
+// ---- The lab: wall, shelf with flasks, table ------------------------------------------------
+function drawWall(shelf) { // shelf: false on the title, so nothing peeks out behind the name
+  const g = G.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#DDF5EE'); g.addColorStop(1, '#BFE7DB');
+  G.fillStyle = g; G.fillRect(0, 0, W, H);
+  const ty = tableTop() - 120; // soft tiles on the lower wall
+  G.fillStyle = '#F6F1DE'; G.fillRect(0, ty, W, H - ty);
+  G.strokeStyle = 'rgba(180,170,140,0.35)'; G.lineWidth = 2;
+  for (let x = 0; x <= W; x += 64) { G.beginPath(); G.moveTo(x, ty); G.lineTo(x, H); G.stroke(); }
+  for (let y = ty; y <= H; y += 40) { G.beginPath(); G.moveTo(0, y); G.lineTo(W, y); G.stroke(); }
+  G.fillStyle = '#A9D8CA'; G.fillRect(0, ty - 10, W, 12);
+  for (const [x, y, r] of [[420, 70, 14], [470, 120, 9], [860, 60, 11], [820, 110, 7], [300, 240, 10], [1240, 260, 12]]) {
+    G.beginPath(); G.arc(x, y, r, 0, Math.PI * 2); G.fillStyle = 'rgba(255,255,255,0.55)'; G.fill();
+  }
+  if (!shelf) return;
+  // a shelf with little flasks above the beaker
+  const sy = Math.max(150, beakerBox().y - 46);
+  rr(400, sy, 480, 18, 8); fillStroke('#C98B55', 4);
+  line([440, sy + 18, 460, sy + 46], 6, '#A86E3E'); line([840, sy + 18, 820, sy + 46], 6, '#A86E3E');
+  [['#FF9EC4', 0], ['#8CD3F7', 1], ['#FFD23F', 2], ['#4DB84A', 1], ['#8E4FC8', 0]].forEach(([c, kind], i) => flask(450 + i * 95, sy, 0.62, c, kind));
+}
+function flask(cx, base, s, col, kind) { // a small glass on the shelf: 0 round flask, 1 tube glass, 2 cone
+  const h = 90 * s;
+  if (kind === 0) {
+    G.beginPath(); G.arc(cx, base - h * 0.38, h * 0.38, 0, Math.PI * 2); fillStroke('rgba(255,255,255,0.65)', 4);
+    G.save(); G.beginPath(); G.arc(cx, base - h * 0.38, h * 0.34, 0, Math.PI * 2); G.clip();
+    G.fillStyle = col; G.fillRect(cx - h, base - h * 0.4, h * 2, h); G.restore();
+    rr(cx - h * 0.12, base - h * 1.05, h * 0.24, h * 0.36, 4); fillStroke('rgba(255,255,255,0.8)', 4);
+  } else if (kind === 1) {
+    rr(cx - h * 0.18, base - h, h * 0.36, h, h * 0.18); fillStroke('rgba(255,255,255,0.65)', 4);
+    G.save(); rr(cx - h * 0.14, base - h * 0.96, h * 0.28, h * 0.92, h * 0.14); G.clip();
+    G.fillStyle = col; G.fillRect(cx - h, base - h * 0.55, h * 2, h); G.restore();
+  } else {
+    poly([cx - h * 0.12, base - h, cx + h * 0.12, base - h, cx + h * 0.42, base, cx - h * 0.42, base], 'rgba(255,255,255,0.65)', 4);
+    G.save(); G.beginPath(); G.moveTo(cx - h * 0.28, base - h * 0.42); G.lineTo(cx + h * 0.28, base - h * 0.42); G.lineTo(cx + h * 0.38, base - 3); G.lineTo(cx - h * 0.38, base - 3); G.closePath();
+    G.fillStyle = col; G.fill(); G.restore();
+  }
+}
+function drawTable() {
+  const t = tableTop();
+  poly([0, t, W, t, W, H - 46, 0, H - 46], '#E7B47C');           // the top, seen from a little above
+  G.fillStyle = 'rgba(160,100,50,0.18)';
+  for (let i = 0; i < 6; i++) G.fillRect(0, t + 24 + i * 32, W, 3);   // wood grain
+  G.fillStyle = '#F3CB97'; G.fillRect(0, t, W, 10);                  // back edge light
+  G.fillStyle = '#B97E47'; G.fillRect(0, H - 46, W, 46);             // the front face
+  G.fillStyle = '#9C6536'; G.fillRect(0, H - 46, W, 6);
+}
+
+// ---- Figures: customers ----------------------------------------------------------------------
+const WHO = {
+  rabbit: { fur: '#F7F3EC', dark: '#E2D8CA' },
+  frog: { fur: '#7CCB5B', dark: '#5FAE41' },
+  bear: { fur: '#B98257', dark: '#99653E' },
+  cat: { fur: '#A8B2C4', dark: '#7F8BA2' },
+};
+/** A customer from the chest up (the table hides the rest). mood: 'wait' or 'happy'. */
+function drawAnimal(kind, cx, base, s, mood, t) {
+  const P = WHO[kind], hop = mood === 'happy' ? -Math.abs(Math.sin(t * 7)) * s * 0.25 : Math.sin(t * 2) * s * 0.03;
+  const y0 = base + hop, hx = cx, hy = y0 - s * 1.55, up = mood === 'happy';
+  rr(cx - s * 0.72, y0 - s * 0.95, s * 1.44, s * 1.3, s * 0.6); fillStroke(P.fur, 5);
+  ell(cx, y0 - s * 0.35, s * 0.42, s * 0.38, 'rgba(255,255,255,0.45)');
+  for (const d of [-1, 1]) ell(cx + d * s * 0.78, up ? y0 - s * 1.15 : y0 - s * 0.45, s * 0.2, s * 0.36, P.fur, d * (up ? -0.5 : 0.25), 5);
+  if (kind === 'rabbit') {
+    for (const d of [-1, 1]) {
+      ell(hx + d * s * 0.32, hy - s * 0.95, s * 0.2, s * 0.62, P.fur, d * 0.15, 5);
+      ell(hx + d * s * 0.32, hy - s * 0.9, s * 0.09, s * 0.44, '#F7B6C8', d * 0.15);
+    }
+    ell(hx, hy, s * 0.66, s * 0.58, P.fur, 0, 5);
+  } else if (kind === 'frog') {
+    ell(hx, hy + s * 0.05, s * 0.78, s * 0.55, P.fur, 0, 5);
+    for (const d of [-1, 1]) { ell(hx + d * s * 0.38, hy - s * 0.42, s * 0.26, s * 0.24, P.fur, 0, 5); ell(hx + d * s * 0.38, hy - s * 0.42, s * 0.16, s * 0.16, '#fff'); }
+  } else if (kind === 'bear') {
+    for (const d of [-1, 1]) { ell(hx + d * s * 0.5, hy - s * 0.48, s * 0.22, s * 0.22, P.fur, 0, 5); ell(hx + d * s * 0.5, hy - s * 0.48, s * 0.11, s * 0.11, P.dark); }
+    ell(hx, hy, s * 0.66, s * 0.6, P.fur, 0, 5);
+    ell(hx, hy + s * 0.18, s * 0.3, s * 0.22, '#EAD0AE', 0, 3);
+  } else { // cat
+    for (const d of [-1, 1]) {
+      poly([hx + d * s * 0.62, hy - s * 0.05, hx + d * s * 0.52, hy - s * 0.82, hx + d * s * 0.12, hy - s * 0.42], P.fur, 5);
+      poly([hx + d * s * 0.5, hy - s * 0.2, hx + d * s * 0.47, hy - s * 0.6, hx + d * s * 0.26, hy - s * 0.38], '#F7B6C8');
+    }
+    ell(hx, hy, s * 0.68, s * 0.58, P.fur, 0, 5);
+    for (const d of [-1, 0, 1]) line([hx + d * s * 0.16, hy - s * 0.56, hx + d * s * 0.12, hy - s * 0.36], 4, P.dark);
+  }
+  // face
+  const ey = kind === 'frog' ? hy - s * 0.42 : hy - s * 0.08, ex = kind === 'frog' ? s * 0.38 : s * 0.24;
+  for (const d of [-1, 1]) {
+    if (up) { G.beginPath(); G.arc(hx + d * ex, ey + s * 0.04, s * 0.09, Math.PI * 1.1, Math.PI * 1.9); G.lineWidth = 5; G.strokeStyle = OUT; G.lineCap = 'round'; G.stroke(); }
+    else { ell(hx + d * ex, ey, s * 0.075, s * 0.095, OUT); ell(hx + d * ex + s * 0.025, ey - s * 0.035, s * 0.025, s * 0.03, '#fff'); }
+    ell(hx + d * s * 0.42, hy + s * 0.14, s * 0.11, s * 0.07, 'rgba(255,130,150,0.45)');
+  }
+  if (kind === 'frog') {
+    G.beginPath(); G.arc(hx, hy + s * 0.02, s * 0.36, 0.25, Math.PI - 0.25); G.lineWidth = 5; G.strokeStyle = OUT; G.stroke();
+  } else {
+    const ny = hy + s * 0.1;
+    poly([hx - s * 0.07, ny, hx + s * 0.07, ny, hx, ny + s * 0.07], kind === 'bear' ? OUT : '#F08AA6', 3);
+    G.beginPath(); G.arc(hx - s * 0.07, ny + s * 0.1, s * 0.07, 0, Math.PI * 0.9); G.moveTo(hx + s * 0.14, ny + s * 0.1); G.arc(hx + s * 0.07, ny + s * 0.1, s * 0.07, 0, Math.PI * 0.9);
+    G.lineWidth = 4; G.strokeStyle = OUT; G.lineCap = 'round'; G.stroke();
+    if (kind === 'cat') for (const d of [-1, 1]) for (const k of [-1, 1]) line([hx + d * s * 0.2, ny + s * 0.06 + k * s * 0.03, hx + d * s * 0.6, ny + k * s * 0.1], 3, OUT);
+  }
+}
+
+// ---- Figures: the pictures to paint ------------------------------------------------------------
+const STEM = '#8A5A3B', LEAF = '#5DBB4F', VEIN = 'rgba(74,59,82,0.5)';
+/** One picture. col: the colour of its main part, or null for not painted yet (white). */
+function drawItem(kind, cx, cy, s, col) {
+  const c = col || '#FFFFFF', lw = Math.max(3, s * 0.05);
+  if (kind === 'carrot') {
+    for (const [dx, r] of [[-0.18, -0.4], [0, 0], [0.18, 0.4]]) ell(cx + dx * s, cy - s * 0.78, s * 0.1, s * 0.3, LEAF, r, lw);
+    G.beginPath(); G.moveTo(cx - s * 0.36, cy - s * 0.5);
+    G.quadraticCurveTo(cx, cy - s * 0.66, cx + s * 0.36, cy - s * 0.5);
+    G.quadraticCurveTo(cx + s * 0.2, cy + s * 0.3, cx + s * 0.02, cy + s * 0.9);
+    G.quadraticCurveTo(cx - s * 0.2, cy + s * 0.3, cx - s * 0.36, cy - s * 0.5); G.closePath(); fillStroke(c, lw);
+    for (const [y, w] of [[-0.25, 0.16], [0.05, 0.12], [0.35, 0.08]]) line([cx - w * s, cy + y * s, cx + w * s * 0.3, cy + y * s + 4], lw * 0.7, VEIN);
+  } else if (kind === 'leaf') {
+    line([cx, cy + s * 0.55, cx - s * 0.1, cy + s * 0.95], lw * 1.4, STEM);
+    G.beginPath(); G.moveTo(cx, cy - s * 0.9);
+    G.bezierCurveTo(cx + s * 0.75, cy - s * 0.5, cx + s * 0.6, cy + s * 0.4, cx, cy + s * 0.62);
+    G.bezierCurveTo(cx - s * 0.6, cy + s * 0.4, cx - s * 0.75, cy - s * 0.5, cx, cy - s * 0.9); G.closePath(); fillStroke(c, lw);
+    line([cx, cy - s * 0.72, cx, cy + s * 0.55], lw * 0.8, VEIN);
+    for (const y of [-0.35, -0.05, 0.25]) for (const d of [-1, 1]) line([cx, cy + y * s + s * 0.12, cx + d * s * 0.3, cy + y * s - s * 0.05], lw * 0.6, VEIN);
+  } else if (kind === 'grapes') {
+    line([cx, cy - s * 0.62, cx + s * 0.08, cy - s * 0.92], lw * 1.4, STEM);
+    ell(cx + s * 0.3, cy - s * 0.78, s * 0.26, s * 0.13, LEAF, -0.4, lw);
+    const r = s * 0.19;
+    [4, 3, 2, 1].forEach((n, j) => { for (let i = 0; i < n; i++) { const x = cx + (i - (n - 1) / 2) * r * 1.85, y = cy - s * 0.42 + j * r * 1.6; G.beginPath(); G.arc(x, y, r, 0, Math.PI * 2); fillStroke(c, lw); ell(x - r * 0.35, y - r * 0.35, r * 0.18, r * 0.12, 'rgba(255,255,255,0.7)', -0.6); } });
+  } else if (kind === 'fish') {
+    poly([cx + s * 0.45, cy, cx + s * 0.95, cy - s * 0.42, cx + s * 0.88, cy, cx + s * 0.95, cy + s * 0.42], c, lw);
+    poly([cx - s * 0.1, cy - s * 0.38, cx + s * 0.2, cy - s * 0.68, cx + s * 0.35, cy - s * 0.3], c, lw);
+    ell(cx - s * 0.12, cy, s * 0.66, s * 0.42, c, 0, lw);
+    for (const x of [0.05, 0.25]) { G.beginPath(); G.arc(cx + x * s, cy, s * 0.2, -1, 1); G.lineWidth = lw * 0.7; G.strokeStyle = VEIN; G.stroke(); }
+    ell(cx - s * 0.46, cy - s * 0.08, s * 0.1, s * 0.1, '#fff', 0, lw * 0.7); ell(cx - s * 0.48, cy - s * 0.08, s * 0.05, s * 0.05, OUT);
+    G.beginPath(); G.arc(cx - s * 0.62, cy + s * 0.1, s * 0.08, 0.2, 1.6); G.lineWidth = lw * 0.7; G.strokeStyle = OUT; G.stroke();
+  } else if (kind === 'umbrella') {
+    line([cx, cy - s * 0.15, cx, cy + s * 0.62], lw * 1.3, STEM);
+    G.beginPath(); G.arc(cx - s * 0.16, cy + s * 0.62, s * 0.16, 0, Math.PI); G.lineWidth = lw * 1.3; G.strokeStyle = STEM; G.lineCap = 'round'; G.stroke();
+    G.beginPath(); G.moveTo(cx - s * 0.9, cy - s * 0.1); G.arc(cx, cy - s * 0.1, s * 0.9, Math.PI, 0);
+    for (let i = 3; i >= 0; i--) G.arc(cx - s * 0.9 + (i + 0.5) * s * 0.45, cy - s * 0.1, s * 0.225, 0, Math.PI, true);
+    G.closePath(); fillStroke(c, lw);
+    for (const d of [-0.45, 0, 0.45]) { G.beginPath(); G.moveTo(cx, cy - s * 1.0); G.quadraticCurveTo(cx + d * s * 0.9, cy - s * 0.85, cx + d * s, cy - s * 0.14); G.lineWidth = lw * 0.7; G.strokeStyle = VEIN; G.stroke(); }
+    line([cx, cy - s * 1.0, cx, cy - s * 1.15], lw * 1.3, OUT);
+  } else if (kind === 'cabbage') {
+    G.beginPath(); G.arc(cx, cy, s * 0.78, 0, Math.PI * 2); fillStroke(c, lw);
+    G.save(); G.beginPath(); G.arc(cx, cy, s * 0.76, 0, Math.PI * 2); G.clip();
+    for (const [x, y, r, a0, a1] of [[-0.55, 0.15, 0.7, -1.2, 0.9], [0.55, 0.15, 0.7, 2.2, 4.3], [0, 0.55, 0.6, 3.6, 5.8], [-0.1, -0.1, 0.35, -0.5, 2.5]]) {
+      G.beginPath(); G.arc(cx + x * s, cy + y * s, r * s, a0, a1); G.lineWidth = lw * 0.8; G.strokeStyle = VEIN; G.stroke();
+    }
+    G.restore();
+    ell(cx - s * 0.32, cy - s * 0.38, s * 0.16, s * 0.1, 'rgba(255,255,255,0.6)', -0.6);
+  } else if (kind === 'flower') {
+    line([cx, cy + s * 0.05, cx, cy + s * 0.95], lw * 1.4, LEAF);
+    ell(cx + s * 0.22, cy + s * 0.62, s * 0.24, s * 0.1, LEAF, -0.5, lw); ell(cx - s * 0.22, cy + s * 0.75, s * 0.24, s * 0.1, LEAF, 0.5, lw);
+    const fy = cy - s * 0.25;
+    for (let i = 0; i < 5; i++) { const a = -Math.PI / 2 + i * Math.PI * 2 / 5; ell(cx + Math.cos(a) * s * 0.36, fy + Math.sin(a) * s * 0.36, s * 0.3, s * 0.21, c, a, lw); }
+    G.beginPath(); G.arc(cx, fy, s * 0.22, 0, Math.PI * 2); fillStroke('#FFD23F', lw);
+    for (const [x, y] of [[-0.07, -0.05], [0.07, 0.03], [-0.02, 0.09]]) ell(cx + x * s, fy + y * s, s * 0.03, s * 0.03, '#C98B1E');
+  } else { // yarn
+    G.beginPath(); G.moveTo(cx + s * 0.5, cy + s * 0.5);
+    G.bezierCurveTo(cx + s * 0.9, cy + s * 0.8, cx + s * 0.5, cy + s * 0.95, cx + s * 0.85, cy + s * 1.0);
+    G.lineWidth = lw * 1.2; G.strokeStyle = shade(col || '#DDDDDD', 0.8); G.lineCap = 'round'; G.stroke();
+    G.beginPath(); G.arc(cx, cy, s * 0.72, 0, Math.PI * 2); fillStroke(c, lw);
+    G.save(); G.beginPath(); G.arc(cx, cy, s * 0.7, 0, Math.PI * 2); G.clip();
+    for (const [x, y, r, a0, a1] of [[-0.9, 0, 0.9, -0.9, 0.9], [-0.7, 0, 0.9, -0.9, 0.9], [0.9, -0.4, 0.85, 2.3, 3.9], [0.7, -0.4, 0.85, 2.3, 3.9], [0, 1.0, 0.85, 3.8, 5.6]]) {
+      G.beginPath(); G.arc(cx + x * s, cy + y * s, r * s, a0, a1); G.lineWidth = lw * 0.75; G.strokeStyle = VEIN; G.stroke();
+    }
+    G.restore();
+    line([cx + s * 0.35, cy - s * 0.95, cx - s * 0.2, cy + s * 0.2], lw, '#C9A27A'); // a knitting needle
+  }
+}
+
+// ---- Figures: paint pots, the beaker, the brush, stickers -------------------------------------
+/** A glass jar of paint, drawn round its centre so it can tilt to pour. */
+function drawPot(key, cx, cy, w, h, rot = 0) {
+  const col = COL[key];
+  G.save(); G.translate(cx, cy); G.rotate(rot);
+  rr(-w / 2, -h / 2 + h * 0.12, w, h * 0.88, w * 0.24); fillStroke('rgba(235,248,252,0.95)', 5);
+  G.save(); rr(-w / 2 + 6, -h / 2 + h * 0.12 + 6, w - 12, h * 0.88 - 12, w * 0.2); G.clip();
+  G.fillStyle = col; G.fillRect(-w, -h / 2 + h * 0.34, w * 2, h);
+  G.fillStyle = 'rgba(255,255,255,0.35)'; G.beginPath(); G.ellipse(0, -h / 2 + h * 0.34, w * 0.5, h * 0.05, 0, 0, Math.PI * 2); G.fill();
+  G.restore();
+  rr(-w * 0.42, -h / 2, w * 0.84, h * 0.17, 9); fillStroke('#DDEFF5', 5);
+  G.beginPath(); G.moveTo(w * 0.12, -h / 2 + h * 0.15); G.quadraticCurveTo(w * 0.2, -h / 2 + h * 0.28, w * 0.16, -h / 2 + h * 0.34);
+  G.arc(w * 0.2, -h / 2 + h * 0.34, w * 0.04, Math.PI, 0, true); G.lineTo(w * 0.3, -h / 2 + h * 0.15); G.closePath(); fillStroke(col, 3);
+  rr(-w * 0.32, -h * 0.02, w * 0.64, h * 0.32, 12); fillStroke('#FFF6E0', 4);
+  starPath(0, h * 0.14, h * 0.13, h * 0.07, 0, 6); fillStroke(col, 3);
+  rr(-w / 2 + 10, -h / 2 + h * 0.22, w * 0.1, h * 0.5, 6); G.fillStyle = 'rgba(255,255,255,0.7)'; G.fill();
+  G.restore();
+}
+function beakerBody(b) { rr(b.x, b.y + 22, b.w, b.h - 22, 40); }
+function beakerInner(b) { rr(b.x + 9, b.y + 30, b.w - 18, b.h - 39, 32); }
+function liquidLevel(b) { let total = 0; for (const l of state.layers) total += l.amt; return total * (b.h - 50) * 0.4; }
+/** The beaker, its liquid (layers as poured, the swirl, or the mixed colour) and the stirring rod. */
+function drawBeaker(b, glow) {
+  if (glow > 0) { beakerBody(b); G.save(); G.shadowColor = `rgba(255,210,60,${glow})`; G.shadowBlur = 40; G.fillStyle = `rgba(255,240,150,${glow * 0.5})`; G.fill(); G.restore(); }
+  beakerBody(b); fillStroke('rgba(225,246,255,0.6)');
+  const floor = b.bottom - 9, L = state.layers, k = state.stirK, drain = 1 - state.drainK;
+  G.save(); beakerInner(b); G.clip();
+  const lvl = liquidLevel(b) * drain;
+  if (state.mixKey && state.phase !== 'stir') { // mixed: one colour
+    G.fillStyle = COL[state.mixKey]; G.fillRect(b.x, floor - lvl, b.w, lvl + 20);
+    surface(b, floor - lvl, COL[state.mixKey]);
+  } else if (state.phase === 'stir' && L.length === 2) { // swirl: the two paints turning into the new one
+    const res = COL[mixOf(L[0].key, L[1].key)], avg = lerpCol(COL[L[0].key], COL[L[1].key], 0.5);
+    const base = lerpCol(avg, res, ease(k));
+    G.fillStyle = base; G.fillRect(b.x, floor - lvl, b.w, lvl + 20);
+    G.globalAlpha = 1 - ease(k);
+    for (let j = 0; j < 2; j++) for (let i = 0; i < 3; i++) {
+      const a = state.t * 7 + i * 2.1 + j * Math.PI, R = 30 + i * 24;
+      G.beginPath(); G.ellipse(b.cx, floor - lvl * 0.5, R, R * 0.45, 0, a, a + 1.6);
+      G.lineWidth = 14; G.strokeStyle = COL[L[j].key]; G.lineCap = 'round'; G.stroke();
+    }
+    G.globalAlpha = 1; surface(b, floor - lvl, base);
+  } else if (L.length) { // layers, as poured
+    let y = floor;
+    for (const l of L) { const hh = l.amt * (b.h - 50) * 0.4 * drain; G.fillStyle = COL[l.key]; G.fillRect(b.x, y - hh, b.w, hh + (y === floor ? 20 : 1)); y -= hh; }
+    surface(b, y, COL[L[L.length - 1].key]);
+  }
+  for (const p of state.bubbles) { G.beginPath(); G.arc(p.x, p.y, p.r, 0, Math.PI * 2); G.fillStyle = 'rgba(255,255,255,0.6)'; G.fill(); }
+  G.restore();
+  if (state.phase === 'stir') { // the glass rod going round
+    const a = state.t * 9, rx = b.cx + Math.cos(a) * 50;
+    line([rx + Math.cos(a) * 10, b.y - 40, rx, b.bottom - 34], 12, 'rgba(255,255,255,0.9)');
+    line([rx + Math.cos(a) * 10, b.y - 40, rx, b.bottom - 34], 4, 'rgba(120,170,200,0.7)');
+  }
+  beakerBody(b); fillStroke(null, 6);
+  rr(b.x - 14, b.y + 6, b.w + 28, 26, 13); fillStroke('rgba(235,250,255,0.85)', 6);
+  poly([b.x - 14, b.y + 12, b.x - 40, b.y + 2, b.x - 12, b.y + 28], 'rgba(235,250,255,0.85)', 5);
+  for (let i = 1; i <= 4; i++) { const y = b.bottom - 20 - i * b.h * 0.16; line([b.x + b.w - 50, y, b.x + b.w - 22, y], 4, 'rgba(74,59,82,0.35)'); }
+  rr(b.x + 22, b.y + 50, 18, b.h - 110, 9); G.fillStyle = 'rgba(255,255,255,0.55)'; G.fill();
+}
+function surface(b, y, col) {
+  if (y > b.bottom - 12) return;
+  G.beginPath(); G.moveTo(b.x, y);
+  for (let x = 0; x <= b.w; x += 10) G.lineTo(b.x + x, y + Math.sin(x * 0.05 + state.t * 4) * 3);
+  G.lineTo(b.x + b.w, y + 8); G.lineTo(b.x, y + 8); G.closePath();
+  G.fillStyle = lerpCol(col, '#FFFFFF', 0.3); G.fill();
+}
+function drawBrush(x, y, col, rot) {
+  G.save(); G.translate(x, y); G.rotate(rot);
+  rr(-8, -150, 16, 110, 8); fillStroke('#D9774A', 4);
+  rr(-11, -46, 22, 22, 4); fillStroke('#C9CED6', 4);
+  G.beginPath(); G.moveTo(-11, -24); G.quadraticCurveTo(-14, 4, 0, 18); G.quadraticCurveTo(14, 4, 11, -24); G.closePath(); fillStroke(col, 4);
+  G.restore();
+}
+/** A round sticker; the picture on it changes with how many have been collected. */
+function drawSticker(x, y, r, k) {
+  starPath(x, y, r, r * 0.84, 0, 12); fillStroke(['#FF8A2A', '#4DB84A', '#8E4FC8', '#2F7BE0'][k % 4], 4);
+  G.beginPath(); G.arc(x, y, r * 0.68, 0, Math.PI * 2); fillStroke('#FFFDF5', 3);
+  const s = r * 0.5;
+  if (k % 4 === 0) { // a palette
+    ell(x, y, s, s * 0.78, '#F3CB97', 0, 3);
+    [['#E8413B', -0.45, -0.3], ['#FFD23F', 0, -0.45], ['#2F7BE0', 0.45, -0.25], ['#4DB84A', 0.4, 0.25]].forEach(([c, dx, dy]) => ell(x + dx * s, y + dy * s, s * 0.17, s * 0.15, c));
+    ell(x - s * 0.3, y + s * 0.35, s * 0.17, s * 0.15, '#FFFDF5', 0, 2);
+  } else if (k % 4 === 1) drawItem('flower', x, y + s * 0.15, s * 0.8, '#FF9EC4');
+  else if (k % 4 === 2) drawItem('grapes', x, y + s * 0.1, s * 0.85, '#8E4FC8');
+  else for (let i = 0; i < 4; i++) { G.beginPath(); G.arc(x, y + s * 0.5, s * (0.95 - i * 0.2), Math.PI, 0); G.lineWidth = s * 0.2; G.strokeStyle = ['#E8413B', '#FFD23F', '#4DB84A', '#2F7BE0'][i]; G.lineCap = 'butt'; G.stroke(); }
+}
+
+// ---- Buttons and icons --------------------------------------------------------------------
+function bigButton(R, col) {
+  const dark = shade(col);
+  rr(R.x, R.y + 8, R.w, R.h, Math.min(R.w, R.h) / 2.6); G.fillStyle = dark; G.fill();
+  rr(R.x, R.y, R.w, R.h, Math.min(R.w, R.h) / 2.6); G.fillStyle = col; G.fill();
+  G.lineWidth = 5; G.strokeStyle = dark; G.stroke();
+}
+function iconHouse(cx, cy, s) {
+  poly([cx - s * 0.5, cy - s * 0.02, cx, cy - s * 0.48, cx + s * 0.5, cy - s * 0.02], '#fff');
+  rr(cx - s * 0.34, cy - s * 0.08, s * 0.68, s * 0.5, 4); G.fillStyle = '#fff'; G.fill();
+  rr(cx - s * 0.1, cy + s * 0.12, s * 0.2, s * 0.3, 3); G.fillStyle = '#E89A2E'; G.fill();
+}
+function iconSpeaker(cx, cy, s, off) {
+  poly([cx - s * 0.42, cy - s * 0.14, cx - s * 0.2, cy - s * 0.14, cx + s * 0.06, cy - s * 0.38,
+        cx + s * 0.06, cy + s * 0.38, cx - s * 0.2, cy + s * 0.14, cx - s * 0.42, cy + s * 0.14], '#fff');
+  if (off) { line([cx + s * 0.18, cy - s * 0.18, cx + s * 0.44, cy + s * 0.18], 7, '#fff'); line([cx + s * 0.44, cy - s * 0.18, cx + s * 0.18, cy + s * 0.18], 7, '#fff'); }
+  else for (const k of [0.22, 0.38]) { G.beginPath(); G.arc(cx + s * 0.04, cy, s * k, -0.9, 0.9); G.lineWidth = 6; G.strokeStyle = '#fff'; G.lineCap = 'round'; G.stroke(); }
+}
+function iconPlay(cx, cy, s) { poly([cx - s * 0.3, cy - s * 0.4, cx + s * 0.42, cy, cx - s * 0.3, cy + s * 0.4], '#fff'); }
+function iconReplay(cx, cy, s) {
+  G.beginPath(); G.arc(cx, cy, s * 0.36, -Math.PI * 0.35, Math.PI * 1.35);
+  G.lineWidth = s * 0.16; G.strokeStyle = '#fff'; G.lineCap = 'round'; G.stroke();
+  const a = -Math.PI * 0.35, ex = cx + Math.cos(a) * s * 0.36, ey = cy + Math.sin(a) * s * 0.36;
+  poly([ex - s * 0.2, ey - s * 0.12, ex + s * 0.16, ey - s * 0.2, ex + s * 0.04, ey + s * 0.18], '#fff');
+}
+function iconStart(cx, cy, s) { // |◀◀ "back to the very start"
+  rr(cx - s * 0.46, cy - s * 0.36, s * 0.14, s * 0.72, s * 0.05); G.fillStyle = '#fff'; G.fill();
+  poly([cx - s * 0.3, cy, cx + s * 0.06, cy - s * 0.36, cx + s * 0.06, cy + s * 0.36], '#fff');
+  poly([cx + s * 0.04, cy, cx + s * 0.42, cy - s * 0.36, cx + s * 0.42, cy + s * 0.36], '#fff');
+}
+function iconCheck(cx, cy, s) { line([cx - s * 0.38, cy, cx - s * 0.1, cy + s * 0.3, cx + s * 0.42, cy - s * 0.32], s * 0.18, '#fff'); }
+function iconCross(cx, cy, s) { line([cx - s * 0.34, cy - s * 0.34, cx + s * 0.34, cy + s * 0.34], s * 0.18, '#fff'); line([cx + s * 0.34, cy - s * 0.34, cx - s * 0.34, cy + s * 0.34], s * 0.18, '#fff'); }
+function drawCorner() {
+  const h = homeBtn(), m = muteBtn();
+  bigButton(h, '#FFB547'); iconHouse(h.x + h.w / 2, h.y + h.h / 2 + 4, 60);
+  bigButton(m, '#7FC8F0'); iconSpeaker(m.x + m.w / 2, m.y + m.h / 2, 64, muted);
+}
+
+// ---- Sound: Web Audio chirps, voice clips, mute ------------------------------------------
+let audio = null, muted = false;
+function startAudio() {
+  if (!audio) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC && !window.GAME_AUDIO) return;
+    const ac = window.GAME_AUDIO || new AC(); // a check may inject one
+    const out = ac.createGain(); out.gain.value = muted ? 0 : tune.volume;
+    out.connect(ac.destination);
+    const voiceOut = ac.createGain(); voiceOut.gain.value = tune.voiceVolume; voiceOut.connect(out);
+    audio = { ac, out, voiceOut };
+    decodeVoices();
+  }
+  if (audio.ac.state === 'suspended' && audio.ac.resume) audio.ac.resume();
+}
+function setMuted(m) { if (window.Reward) Reward.setMuted(m);
+  muted = m; if (audio) { audio.out.gain.value = m ? 0 : tune.volume; audio.voiceOut.gain.value = tune.voiceVolume; }
+  if (m) stopVoice();
+}
+addEventListener('tune', () => setMuted(muted));
+function chirp(f1, f2, dur, type = 'sine', vol = 0.25, delay = 0) {
+  if (!audio || muted || !audio.ac.createOscillator) return;
+  const t = audio.ac.currentTime + delay, o = audio.ac.createOscillator(), g = audio.ac.createGain();
+  o.type = type; o.frequency.setValueAtTime(f1, t); o.frequency.exponentialRampToValueAtTime(f2, t + dur);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.015);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(audio.out); o.start(t); o.stop(t + dur + 0.02);
+}
+const SFX = {
+  tap() { chirp(660, 880, 0.06, 'sine', 0.15); },
+  pour() { for (let i = 0; i < 5; i++) chirp(260 + i * 30, 160, 0.09, 'sine', 0.16, 0.3 + i * 0.1); },
+  stir() { for (let i = 0; i < 6; i++) chirp(420, 700, 0.14, 'triangle', 0.08, i * 0.25); },
+  pop() { chirp(300, 1200, 0.12, 'sine', 0.25); chirp(1200, 1800, 0.18, 'triangle', 0.15, 0.08); },
+  right() { [784, 988, 1318].forEach((f, i) => chirp(f, f, 0.2, 'triangle', 0.18, 0.15 + i * 0.14)); },
+  drain() { for (let i = 0; i < 4; i++) chirp(220 - i * 20, 110, 0.12, 'sine', 0.14, i * 0.16); },
+  brush() { for (let i = 0; i < 5; i++) chirp(900, 600, 0.08, 'triangle', 0.07, i * 0.22); },
+  star() { chirp(1046, 1568, 0.16, 'triangle', 0.16); },
+  boop() { chirp(330, 290, 0.16, 'sine', 0.12); },
+  fanfare() { [523, 659, 784, 659, 784, 1046].forEach((f, i) => chirp(f, f * 1.01, 0.22, 'triangle', 0.2, i * 0.12)); },
+};
+
+// Voice: neural-voice mp3 clips packed in voice.js, joined piece by piece ("빨강이랑" + "노랑을 섞으면" + "주황이 돼요!").
+// A clip that is missing or will not decode falls back to the browser's speech.
+const VOICE_DATA = window.VOICE || {}, VOICE_TEXT = window.VOICE_TEXT || {};
+const clips = {}; // key -> { buf, from, len } with the silence trimmed off both ends
+let voiceSources = [], voiceDecoding = false;
+const VOICE_FIRST = ['start', 'g_rabbit', 'o_carrot', 'w_orange', 'hintPour', 'n_red', 'n_yellow', 'stir', 'a_red', 'b_yellow', 'r_orange'];
+function b64ToBuf(s) { const bin = atob(s), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u.buffer; }
+function trimClip(buf) {
+  const d = buf.getChannelData(0), th = 0.012, pad = Math.round(buf.sampleRate * 0.03);
+  let a = 0, b = d.length - 1;
+  while (a < b && Math.abs(d[a]) < th) a++;
+  while (b > a && Math.abs(d[b]) < th) b--;
+  a = Math.max(0, a - pad); b = Math.min(d.length - 1, b + pad);
+  return { buf, from: a / buf.sampleRate, len: Math.max(0.05, (b - a) / buf.sampleRate) };
+}
+function decodeVoices() { // one clip at a time, the first lines first, so an old tablet never stalls
+  if (voiceDecoding || !audio || !audio.ac.decodeAudioData) return; voiceDecoding = true;
+  const keys = VOICE_FIRST.filter(k => VOICE_DATA[k]).concat(Object.keys(VOICE_DATA).filter(k => !VOICE_FIRST.includes(k)));
+  let i = 0;
+  const next = () => {
+    if (i >= keys.length) return;
+    const k = keys[i++];
+    let done = false;
+    const go = () => { if (!done) { done = true; next(); } };
+    const ok = b => { try { clips[k] = trimClip(b); } catch (e) { /* skip this clip */ } go(); };
+    try {
+      const p = audio.ac.decodeAudioData(b64ToBuf(VOICE_DATA[k]), ok, go);
+      if (p && p.catch) p.catch(go);
+    } catch (e) { go(); }
+  };
+  next();
+}
+let ttsVoice = null, ttsUnlocked = false;
+const canSpeak = 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window;
+function pickVoice() {
+  if (!canSpeak) return;
+  const re = LANG === 'en' ? /^en/i : /^ko/i;
+  const vs = speechSynthesis.getVoices().filter(v => re.test(v.lang));
+  ttsVoice = vs.find(v => /yuna|google|samsung|neural|samantha/i.test(v.name)) || vs[0] || null;
+}
+if (canSpeak) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
+function unlockTTS() { // iOS speaks only after a first utterance inside a tap
+  if (ttsUnlocked || !canSpeak) return; ttsUnlocked = true;
+  try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch (e) { /* clips still play */ }
+}
+function stopVoice() {
+  for (const s of voiceSources) { try { s.stop(); } catch (e) { /* already ended */ } }
+  voiceSources = [];
+  if (canSpeak) { try { speechSynthesis.cancel(); } catch (e) { /* none */ } }
+}
+/** Speaks the clips in order; returns about how long that takes, in seconds. */
+function speak(keys) {
+  keys = keys.filter(k => k && VOICE_TEXT[k] !== undefined);
+  const words = keys.map(k => VOICE_TEXT[k]).join(' ');
+  events.push({ type: 'say', keys: keys.join(','), text: words });
+  stopVoice();
+  const guess = 0.3 + words.length * (LANG === 'en' ? 0.065 : 0.11);
+  if (muted || !keys.length) return guess;
+  if (audio && keys.every(k => clips[k])) {
+    const t0 = audio.ac.currentTime + 0.03; let t = t0;
+    for (const k of keys) {
+      const c = clips[k], src = audio.ac.createBufferSource();
+      src.buffer = c.buf; src.connect(audio.voiceOut); src.start(t, c.from, c.len);
+      voiceSources.push(src); t += c.len + tune.voiceGap;
+    }
+    return t - t0;
+  }
+  if (canSpeak) {
+    try {
+      const u = new SpeechSynthesisUtterance(words);
+      u.lang = LANG === 'en' ? 'en-US' : 'ko-KR'; if (ttsVoice) u.voice = ttsVoice; u.rate = 0.9; u.pitch = 1.15;
+      speechSynthesis.speak(u);
+    } catch (e) { /* silent: the game still plays */ }
+  }
+  return guess;
+}
+
+// ---- Save: localStorage only, no account -------------------------------------------------
+function loadSave() {
+  const fresh = { stickers: 0, rounds: 0 };
+  if (CHECKED) return fresh;
+  try { const s = JSON.parse(localStorage.getItem(SAVE_KEY)); if (s && typeof s.stickers === 'number') return s; } catch (e) { /* fresh */ }
+  return fresh;
+}
+function persist() { if (CHECKED) return; try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch (e) { /* private mode: play on */ } }
+/** Starts over from the very beginning: every sticker is cleared. */
+function resetProgress() {
+  if (window.Reward) Reward.reset('color-lab');
+  save = { stickers: 0, rounds: 0 };
+  if (!CHECKED) { try { localStorage.removeItem(SAVE_KEY); } catch (e) { /* private mode */ } }
+  events.push({ type: 'reset' });
+}
+let save = loadSave();
+
+// ---- Input: Pointer Events (press, drag, release), plus keys for checks -------------------
+const down = new Set(), hit = new Set(), ptr = []; // ptr: { type: 'down'|'move'|'up', x, y }
+const pressed = code => hit.has(code);
+addEventListener('keydown', e => {
+  startAudio();
+  if (!e.repeat) { down.add(e.code); hit.add(e.code); }
+  if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
+});
+addEventListener('keyup', e => down.delete(e.code));
+function toLogical(e) { const r = canvas.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width * W, y: (e.clientY - r.top) / r.height * H }; }
+let activePointer = null; // one finger at a time: a second finger is ignored
+canvas.addEventListener('pointerdown', e => {
+  e.preventDefault(); startAudio(); unlockTTS();
+  if (activePointer !== null) return;
+  activePointer = e.pointerId;
+  try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* old browser */ }
+  ptr.push({ type: 'down', ...toLogical(e) });
+});
+canvas.addEventListener('pointermove', e => { if (e.pointerId === activePointer) ptr.push({ type: 'move', ...toLogical(e) }); });
+function release(e) { if (e.pointerId !== activePointer) return; activePointer = null; ptr.push({ type: 'up', ...toLogical(e) }); }
+canvas.addEventListener('pointerup', release);
+canvas.addEventListener('pointercancel', release);
+addEventListener('blur', () => down.clear());
+for (const ev of ['gesturestart', 'dblclick', 'contextmenu', 'selectstart']) document.addEventListener(ev, e => e.preventDefault());
+document.addEventListener('touchmove', e => e.preventDefault(), { passive: false });
+
+function cornerTap(t) { // true when a corner button took the press
+  if (inside(t, muteBtn())) { setMuted(!muted); SFX.tap(); return true; }
+  if (inside(t, homeBtn())) { goHome(); return true; }
+  return false;
+}
+function goHome() {
+  stopVoice(); SFX.tap();
+  if (scene === 'title') { events.push({ type: 'hub' }); if (!CHECKED) location.href = HUB_URL; }
+  else toTitle();
+}
+
+// ---- The game ----------------------------------------------------------------------------
+let scene, state;
+function reset() {
+  seed = Number(params.get('seed')) || CONFIG.seed;
+  state = {
+    t: 0, phase: 'enter', phaseT: 0, mi: 0, layers: [], mixKey: null, correct: false,
+    stirK: 0, drainK: 0, paintK: 0, custOff: 1, misses: 0, hintOn: false,
+    stars: 0, waitUntil: 0, pour: null, drag: null, returns: [], particles: [], bubbles: [],
+    shakePot: -1, shakeT: 0, shakeBeaker: 0, confirm: false, gained: '', sticker: null, saidAgain: false,
+  };
+}
+const mission = () => MISSIONS[Math.min(state.mi, MISSIONS.length - 1)];
+const potKeys = () => PAINTS.slice(0, mission().pots);
+function setPhase(p) { state.phase = p; state.phaseT = 0; events.push({ type: 'phase', phase: p, mission: state.mi }); }
+
+function startRound() { reset(); scene = 'play'; beginMission(); }
+function beginMission() {
+  const m = mission();
+  state.layers = []; state.mixKey = null; state.stirK = 0; state.drainK = 0; state.paintK = 0;
+  state.misses = 0; state.hintOn = !!m.hint; state.custOff = 1;
+  setPhase('enter');
+}
+function orderKeys() { const m = mission(); return ['o_' + m.item, 'w_' + m.color]; }
+function greet() { // what the customer says when it arrives
+  const m = mission(), prev = state.mi > 0 ? MISSIONS[state.mi - 1] : null, keys = [];
+  if (state.mi === 0) keys.push('start');
+  if (prev && prev.hint && !m.hint) keys.push('solo');
+  if (m.pots > 3 && (!prev || prev.pots <= 3)) keys.push('whiteIntro');
+  keys.push('g_' + m.who, ...orderKeys());
+  if (state.mi === 0) keys.push('hintPour');
+  speak(keys);
+}
+/** The paint the hint points at: the first of the order's two paints not in the beaker yet. */
+function hintPaint() {
+  if (!state.hintOn || state.phase !== 'mix' || state.layers.length >= 2) return null;
+  const need = recipe(mission().color), have = state.layers.map(l => l.key);
+  return need.find(c => !have.includes(c)) || need[0];
+}
+function pour(i, fx, fy) {
+  const keys = potKeys();
+  if (state.phase !== 'mix' || i < 0 || i >= keys.length) return;
+  if (state.layers.length >= 2) { state.shakePot = i; state.shakeT = 0.5; state.shakeBeaker = 0.5; SFX.boop(); speak(['full']); return; }
+  const h = potHome(i, keys.length);
+  state.pour = { i, key: keys[i], fx: fx === undefined ? h.cx : fx, fy: fy === undefined ? h.base - h.h / 2 : fy, t: 0 };
+  state.layers.push({ key: keys[i], amt: 0 });
+  SFX.pour(); setPhase('pour');
+  events.push({ type: 'pour', paint: keys[i] });
+}
+function tapBeaker() {
+  if (state.phase !== 'mix') return;
+  const n = state.layers.length;
+  if (n === 2) { setPhase('stir'); state.stirK = 0; SFX.stir(); stopVoice(); return; }
+  state.shakeBeaker = 0.5; SFX.boop();
+  speak([n === 1 ? 'oneMore' : (state.hintOn ? 'hintPour' : 'pourFirst')]);
+}
+function burst(x, y, col, n = 22) {
+  for (let i = 0; i < n; i++) {
+    const a = rng() * Math.PI * 2, v = 220 + rng() * 380;
+    state.particles.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 200, life: 0.9 + rng() * 0.5, col: i % 3 ? col : '#FFE36B', star: i % 3 === 0, r: 8 + rng() * 10 });
+  }
+}
+function moveParticles(dt) {
+  for (const p of state.particles) { p.life -= dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 900 * dt; }
+  state.particles = state.particles.filter(p => p.life > 0);
+}
+function finishRound() {
+  save.stickers += 1; save.rounds += 1; persist();
+  state.rewardFull = !!(window.Reward && Reward.earn('color-lab', { total: save.stickers }).full); // full board: the gift overlay speaks instead of 'again'
+  scene = 'results'; state.t = 0; state.sticker = { k: save.stickers - 1, t: 0 };
+  state.gained = `${state.stars}`; SFX.fanfare();
+  state.waitUntil = speak(['done']) + 0.6; state.saidAgain = false;
+  burst(W / 2, 80, '#FFD23F', 30);
+  events.push({ type: 'results', stickers: save.stickers });
+}
+function toTitle() { scene = 'title'; state.confirm = false; state.t = 0; speak(['title']); }
+
+function updatePlay(dt) {
+  state.t += dt; state.phaseT += dt;
+  const b = beakerBox(), keys = potKeys();
+  for (const e of ptr) {
+    if (e.type === 'down') {
+      if (cornerTap(e)) continue;
+      if (state.phase === 'mix') {
+        const i = keys.findIndex((_, j) => inside(e, potRect(j, keys.length)));
+        if (i >= 0) { state.drag = { i, x: e.x, y: e.y, sx: e.x, sy: e.y, moved: false }; continue; }
+        if (inside(e, { x: b.x - 50, y: b.y - 40, w: b.w + 100, h: b.h + 60 })) { tapBeaker(); continue; }
+      }
+      const bd = boardBox(), cs = custSpot();
+      if (inside(e, bd) || inside(e, { x: cs.x - 150, y: cs.base - 300, w: 300, h: 300 })) { SFX.tap(); speak(orderKeys()); }
+    } else if (e.type === 'move' && state.drag) {
+      const d = state.drag; d.x = e.x; d.y = e.y;
+      if (Math.hypot(d.x - d.sx, d.y - d.sy) > tune.tapSlop) d.moved = true;
+    } else if (e.type === 'up' && state.drag) {
+      const d = state.drag; state.drag = null;
+      const dx = Math.max(b.x - d.x, 0, d.x - (b.x + b.w)), dy = Math.max(b.y - d.y, 0, d.y - b.bottom);
+      if (!d.moved) pour(d.i);
+      else if (Math.hypot(dx, dy) <= tune.dropReach) pour(d.i, d.x, d.y - 20);
+      else { state.returns.push({ i: d.i, x: d.x, y: d.y - 20, t: 0 }); SFX.boop(); }
+    }
+  }
+  for (let i = 0; i < 5; i++) if (pressed('Digit' + (i + 1))) pour(i);
+  if (pressed('Space') || pressed('Enter')) tapBeaker();
+
+  const P = state.phase;
+  if (P === 'enter') {
+    state.custOff = Math.max(0, 1 - state.phaseT / tune.enterTime);
+    if (state.custOff === 0) { greet(); setPhase('mix'); }
+  } else if (P === 'pour') {
+    const p = state.pour; p.t = state.phaseT / tune.pourTime;
+    const layer = state.layers[state.layers.length - 1];
+    layer.amt = clamp((p.t - 0.35) / 0.4, 0, 1);
+    if (p.t >= 1) {
+      layer.amt = 1; state.pour = null; setPhase('mix');
+      speak(state.layers.length === 2 ? ['n_' + layer.key, 'stir'] : ['n_' + layer.key]);
+    }
+  } else if (P === 'stir') {
+    state.stirK = clamp(state.phaseT / tune.stirTime, 0, 1);
+    if (rng() < 0.5) state.bubbles.push({ x: b.cx + (rng() - 0.5) * 150, y: b.bottom - 20, r: 4 + rng() * 8, v: 60 + rng() * 80 });
+    if (state.stirK >= 1) {
+      const [A, B] = state.layers.map(l => l.key), res = mixOf(A, B);
+      state.mixKey = res; state.correct = res === mission().color; state.bubbles = [];
+      burst(b.cx, b.y + 40, COL[res]); SFX.pop();
+      if (state.correct) SFX.right();
+      events.push({ type: 'mix', a: A, b: B, result: res, correct: state.correct });
+      setPhase('reveal');
+      state.waitUntil = speak(['a_' + A, 'b_' + B, 'r_' + res]) + tune.afterVoice;
+    }
+  } else if (P === 'reveal') {
+    if (state.phaseT >= state.waitUntil) {
+      if (state.correct) { setPhase('paint'); SFX.brush(); } else { setPhase('drain'); SFX.drain(); }
+    }
+  } else if (P === 'paint') {
+    state.paintK = clamp(state.phaseT / tune.paintTime, 0, 1);
+    if (state.paintK >= 1) {
+      state.stars += 1; SFX.star();
+      const bd = boardBox(); burst(bd.x + bd.w / 2, bd.y + bd.h / 2, COL[mission().color], 16);
+      setPhase('admire');
+      state.waitUntil = Math.max(speak(['ok' + (1 + Math.floor(rng() * 4)), 'thanks']) + tune.afterVoice, tune.leaveDelay);
+    }
+  } else if (P === 'admire') {
+    if (state.phaseT >= state.waitUntil) setPhase('leave');
+  } else if (P === 'leave') {
+    state.custOff = Math.min(1, state.phaseT / tune.enterTime);
+    if (state.custOff >= 1) { state.mi += 1; if (state.mi >= MISSIONS.length) finishRound(); else beginMission(); }
+  } else if (P === 'drain') {
+    state.drainK = clamp(state.phaseT / tune.drainTime, 0, 1);
+    if (state.drainK >= 1) {
+      state.layers = []; state.mixKey = null; state.drainK = 0; state.misses += 1;
+      const hintNow = !state.hintOn && state.misses >= tune.hintAfterMisses;
+      if (hintNow) state.hintOn = true;
+      setPhase('mix'); speak(hintNow ? ['retry', 'hint'] : ['retry']);
+    }
+  }
+  moveParticles(dt);
+  for (const p of state.bubbles) p.y -= p.v * dt;
+  state.bubbles = state.bubbles.filter(p => p.y > b.y + 60);
+  for (const r of state.returns) r.t += dt / 0.25;
+  state.returns = state.returns.filter(r => r.t < 1);
+  state.shakeT = Math.max(0, state.shakeT - dt); state.shakeBeaker = Math.max(0, state.shakeBeaker - dt);
+}
+
+function drawPlay() {
+  G.drawImage(bg, 0, 0, W, H);
+  const m = mission(), cs = custSpot(), t = state.t;
+  drawAnimal(m.who, cs.x - state.custOff * 520, cs.base, cs.s, ['admire', 'leave'].includes(state.phase) ? 'happy' : 'wait', t);
+  G.drawImage(tableImg, 0, 0, W, H);
+  drawBoard(m);
+  const b = beakerBox(), glow = state.phase === 'mix' && state.layers.length === 2 ? 0.5 + 0.5 * Math.sin(t * 6) : 0;
+  ell(b.cx, b.bottom + 2, b.w * 0.55, 12, 'rgba(120,70,30,0.22)');
+  G.save();
+  if (state.shakeBeaker > 0) G.translate(Math.sin(state.shakeBeaker * 50) * 8, 0);
+  if (state.phase === 'drain') { // tip over the spout and back
+    const k = state.drainK, a = k < 0.5 ? ease(k * 2) : 1 - ease(k * 2 - 1);
+    G.translate(b.x, b.bottom); G.rotate(-a * 0.45); G.translate(-b.x, -b.bottom);
+  }
+  drawBeaker(b, glow);
+  G.restore();
+  if (state.phase === 'drain' && state.drainK > 0.2 && state.drainK < 0.8) line([b.x - 52, b.y + 30, b.x - 70, tableTop() + 30], 16, COL[state.mixKey]);
+  if (glow) drawTapHint(b.cx + 130, b.y + 70, t);
+  if (state.mixKey && ['reveal', 'paint', 'admire', 'drain'].includes(state.phase)) { // the name of what the beaker made
+    const lx = b.cx, ly = b.y - 50, name = NAME[state.mixKey];
+    G.font = `bold 48px ${FONT}`; const tw = G.measureText(name).width;
+    rr(lx - tw / 2 - 80, ly - 42, tw + 130, 84, 42); fillStroke('#FFFFFF', 5);
+    drawDrop(lx - tw / 2 - 40, ly + 12, 22, COL[state.mixKey]);
+    text(name, lx + 25, ly + 2, 48, OUT);
+  }
+  const keys = potKeys(), hp = hintPaint();
+  keys.forEach((k, i) => {
+    if ((state.pour && state.pour.i === i) || (state.drag && state.drag.i === i) || state.returns.some(r => r.i === i)) return;
+    const h = potHome(i, keys.length);
+    let rot = 0, lift = 0;
+    if (hp === k) { rot = Math.sin(t * tune.wiggleSpeed) * 0.18; lift = Math.abs(Math.sin(t * tune.wiggleSpeed * 0.5)) * 14; }
+    if (state.shakePot === i && state.shakeT > 0) rot = Math.sin(state.shakeT * 60) * 0.15;
+    ell(h.cx, h.base + 4, h.w * 0.5, 12, 'rgba(120,70,30,0.22)');
+    drawPot(k, h.cx, h.base - h.h / 2 - lift, h.w, h.h, rot);
+    if (hp === k) { starPath(h.cx + h.w * 0.5, h.base - h.h - 10 - lift, 20, 9, t * 2); fillStroke('#FFE36B', 3); }
+  });
+  for (const r of state.returns) { const h = potHome(r.i, keys.length), k = ease(r.t); drawPot(keys[r.i], r.x + (h.cx - r.x) * k, r.y + (h.base - h.h / 2 - r.y) * k, h.w, h.h); }
+  if (state.pour) drawPouring(state.pour, b);
+  if (state.drag) { const d = state.drag, h = potHome(d.i, keys.length); drawPot(keys[d.i], d.x, d.y - 20, h.w * 1.08, h.h * 1.08, -0.12); }
+  drawParticles();
+  drawStars();
+  drawCorner();
+}
+function drawParticles() {
+  for (const p of state.particles) {
+    G.globalAlpha = clamp(p.life, 0, 1);
+    if (p.star) { starPath(p.x, p.y, p.r * 1.4, p.r * 0.6, p.life * 4); fillStroke(p.col, 2); }
+    else { dropPath(p.x, p.y, p.r * 0.7); fillStroke(p.col, 2); }
+  }
+  G.globalAlpha = 1;
+}
+/** A pot flying over the beaker, tipping, paint streaming down, and flying back. */
+function drawPouring(p, b) {
+  const k = p.t, h = potHome(p.i, potKeys().length);
+  const ox = b.cx + 118, oy = b.y - 70; // where it pours from
+  let x, y, rot;
+  if (k < 0.25) { const e = ease(k / 0.25); x = p.fx + (ox - p.fx) * e; y = p.fy + (oy - p.fy) * e; rot = -0.57 * e; }
+  else if (k < 0.8) { const e = ease(clamp((k - 0.25) / 0.12, 0, 1)); x = ox; y = oy; rot = -0.57 - 1.33 * e; }
+  else { const e = ease((k - 0.8) / 0.2); x = ox + (h.cx - ox) * e; y = oy + (h.base - h.h / 2 - oy) * e; rot = -1.9 * (1 - e); }
+  if (k > 0.33 && k < 0.8) { // the stream
+    const mx = x + (h.h / 2) * Math.sin(rot), my = y - (h.h / 2) * Math.cos(rot);
+    const surfaceY = b.bottom - 9 - liquidLevel(b), wob = Math.sin(state.t * 20) * 4;
+    line([mx, my, mx - 8 + wob, (my + surfaceY) / 2, mx - 4, surfaceY], 18, COL[p.key]);
+    line([mx, my, mx - 8 + wob, (my + surfaceY) / 2, mx - 4, surfaceY], 4, 'rgba(255,255,255,0.4)');
+  }
+  drawPot(p.key, x, y, h.w, h.h, rot);
+}
+function drawTapHint(x, y, t) { // a little pointing finger bobbing at the beaker
+  const bob = Math.sin(t * 6) * 10;
+  G.save(); G.translate(x + bob, y + bob * 0.5); G.rotate(-0.6);
+  rr(-6, -50, 14, 52, 7); fillStroke('#FFE0C2', 4);
+  rr(-18, -10, 36, 60, 16); fillStroke('#FFE0C2', 4);
+  G.restore();
+}
+/** The order: a paper on an easel with the picture to paint and a drop of the colour wanted. */
+function drawBoard(m) {
+  const bd = boardBox();
+  easel(bd);
+  G.save(); G.globalAlpha = 1 - state.custOff;
+  const cx = bd.x + bd.w / 2 + 22, cy = bd.y + bd.h / 2 + 18, s = Math.min(bd.w, bd.h) * 0.34;
+  drawItem(m.item, cx, cy, s, ['admire', 'leave'].includes(state.phase) ? COL[m.color] : null);
+  if (state.phase === 'paint') { // colour sweeps in under the brush
+    const k = state.paintK, left = cx - s * 1.1, wdt = s * 2.2;
+    G.save(); G.beginPath(); G.rect(left, bd.y, wdt * k, bd.h); G.clip(); drawItem(m.item, cx, cy, s, COL[m.color]); G.restore();
+    drawBrush(left + wdt * k, cy + Math.sin(k * 26) * s * 0.6, COL[m.color], 0.5);
+  }
+  const dx = bd.x + 54, dy = bd.y + 66, pulse = state.phase === 'mix' ? 1 + Math.sin(state.t * 3) * 0.06 : 1;
+  G.beginPath(); G.arc(dx, dy - 6, 46 * pulse, 0, Math.PI * 2); fillStroke('#FFF6E0', 4);
+  drawDrop(dx, dy + 6, 24 * pulse, COL[m.color]);
+  G.restore();
+}
+function easel(bd) {
+  line([bd.x + 50, bd.y + bd.h - 10, bd.x + 20, tableTop() + 30], 12, '#A86E3E');
+  line([bd.x + bd.w - 50, bd.y + bd.h - 10, bd.x + bd.w - 20, tableTop() + 30], 12, '#A86E3E');
+  rr(bd.x - 10, bd.y - 10, bd.w + 20, bd.h + 20, 16); fillStroke('#C98B55', 5);
+  rr(bd.x + 6, bd.y + 6, bd.w - 12, bd.h - 12, 10); fillStroke('#FFFFFF', 3);
+}
+function drawStars() { // one star slot per customer, top centre
+  const n = MISSIONS.length, gap = 56, x0 = W / 2 - (n - 1) * gap / 2;
+  for (let i = 0; i < n; i++) {
+    starPath(x0 + i * gap, 70, 24, 11);
+    fillStroke(i < state.stars ? '#FFD23F' : 'rgba(255,255,255,0.7)', 4, i < state.stars ? '#C98B1E' : 'rgba(74,59,82,0.35)');
+  }
+}
+
+// ---- Title, results, start over -----------------------------------------------------------
+const startBtn = () => ({ x: W / 2 - 150, y: H * 0.36, w: 300, h: 170 });
+const confirmBtn = i => ({ x: W / 2 - 230 + i * 260, y: H / 2 + 20, w: 200, h: 140 });
+const resultBtn = i => ({ x: W / 2 - 230 + i * 260, y: H - 180, w: 200, h: 140 });
+function updateTitle(dt) {
+  state.t += dt;
+  for (const e of ptr) {
+    if (e.type !== 'down') continue;
+    if (state.confirm) {
+      if (inside(e, confirmBtn(0))) { state.confirm = false; resetProgress(); SFX.fanfare(); speak(['resetDone']); }
+      else if (inside(e, confirmBtn(1))) { state.confirm = false; SFX.tap(); stopVoice(); }
+      continue;
+    }
+    if (cornerTap(e)) continue;
+    if (inside(e, resetBtn())) { SFX.tap(); state.confirm = true; speak(['resetAsk']); continue; }
+    if (inside(e, startBtn())) { SFX.tap(); startRound(); return; }
+  }
+  if (!state.confirm && (pressed('Enter') || pressed('Space'))) startRound();
+}
+function drawTitle() {
+  G.drawImage(bgPlain, 0, 0, W, H);
+  const cs = custSpot(), t = state.t;
+  drawAnimal('rabbit', cs.x, cs.base, cs.s, 'happy', t * 0.4);
+  G.drawImage(tableImg, 0, 0, W, H);
+  const b0 = boardBox(), bd = { x: b0.x + 30, y: H * 0.36, w: b0.w - 30, h: tableTop() - 34 - H * 0.36 }; easel(bd); // below the name
+  drawItem('flower', bd.x + bd.w / 2, bd.y + bd.h / 2 + 10, Math.min(bd.w, bd.h) * 0.32, COL[['pink', 'orange', 'purple', 'skyblue'][Math.floor(t / 1.5) % 4]]);
+  ['red', 'yellow', 'blue'].forEach((k, i) => { const h = potHome(i, 3), w = Math.sin(t * 2 + i * 1.3); drawPot(k, h.cx, h.base - h.h / 2 - Math.abs(w) * 8, h.w, h.h, w * 0.06); });
+  // the name, each letter its own colour
+  const size = LANG === 'en' ? 92 : 76, cols = ['#E8413B', '#FF8A2A', '#E0A800', '#4DB84A', '#2F7BE0', '#8E4FC8'];
+  G.font = `bold ${size}px ${FONT}`;
+  const chars = [...TITLE], widths = chars.map(c => G.measureText(c).width), total = widths.reduce((a, b) => a + b, 0);
+  let x = W / 2 - total / 2; const y = H * 0.24;
+  chars.forEach((c, i) => { text(c, x + widths[i] / 2, y + Math.sin(t * 3 + i * 0.6) * 5, size, cols[i % cols.length], 'center', '#FFFFFF'); x += widths[i]; });
+  const sb = startBtn(); bigButton(sb, '#4DB84A'); iconPlay(sb.x + sb.w / 2, sb.y + sb.h / 2, 100);
+  const n = Math.min(save.stickers, 8), sy = sb.y + sb.h + 62; // stickers collected so far
+  for (let i = 0; i < n; i++) drawSticker(W / 2 - (n - 1) * 34 + i * 68, sy, 30, i);
+  if (save.stickers > 8) text(`+${save.stickers - 8}`, W / 2 + n * 34 + 40, sy, 34, OUT, 'center', '#fff');
+  drawCorner();
+  const rb = resetBtn(); bigButton(rb, '#B39DDB'); iconStart(rb.x + rb.w / 2, rb.y + rb.h / 2, 64);
+  if (state.confirm) drawConfirm();
+}
+function drawConfirm() { // start over? the stickers that would go, then a big check and a big cross
+  G.fillStyle = 'rgba(40,30,50,0.55)'; G.fillRect(0, 0, W, H);
+  rr(W / 2 - 330, H / 2 - 230, 660, 430, 40); fillStroke('#FFFDF5', 6);
+  const n = Math.min(save.stickers, 5);
+  for (let i = 0; i < n; i++) drawSticker(W / 2 - (n - 1) * 45 + i * 90, H / 2 - 120, 38, i);
+  if (!n) { const R = { x: W / 2 - 52, y: H / 2 - 172, w: 104, h: 104 }; bigButton(R, '#B39DDB'); iconStart(W / 2, H / 2 - 120, 64); }
+  const Y = confirmBtn(0), N = confirmBtn(1);
+  bigButton(Y, '#4DB84A'); iconCheck(Y.x + Y.w / 2, Y.y + Y.h / 2, 80);
+  bigButton(N, '#E8413B'); iconCross(N.x + N.w / 2, N.y + N.h / 2, 70);
+}
+function updateResults(dt) {
+  state.t += dt; if (state.sticker) state.sticker.t += dt;
+  moveParticles(dt);
+  if (!state.saidAgain && state.t >= state.waitUntil) { state.saidAgain = true; if (!state.rewardFull) speak(['again']); }
+  for (const e of ptr) {
+    if (e.type !== 'down') continue;
+    if (cornerTap(e)) continue;
+    if (inside(e, resultBtn(0))) { SFX.tap(); startRound(); return; }
+    if (inside(e, resultBtn(1))) { goHome(); return; }
+  }
+  if (pressed('Enter')) startRound();
+}
+function drawResults() { // the art wall: every picture painted this round, and the new sticker
+  G.drawImage(bg, 0, 0, W, H);
+  G.drawImage(tableImg, 0, 0, W, H);
+  const cols = 4, fw = 210, gap = 26, top = 160, fh = Math.min(200, (H - 200 - top - gap) / 2);
+  const x0 = W / 2 - (cols * fw + (cols - 1) * gap) / 2;
+  MISSIONS.forEach((m, i) => {
+    const x = x0 + (i % cols) * (fw + gap), y = top + Math.floor(i / cols) * (fh + gap), pop = clamp((state.t - i * 0.15) * 4, 0, 1);
+    if (pop <= 0) return;
+    G.save(); G.translate(x + fw / 2, y + fh / 2); G.scale(pop, pop); G.translate(-(x + fw / 2), -(y + fh / 2));
+    rr(x, y, fw, fh, 14); fillStroke('#C98B55', 5);
+    rr(x + 12, y + 12, fw - 24, fh - 24, 8); fillStroke('#FFFFFF', 3);
+    drawItem(m.item, x + fw / 2, y + fh / 2 + 6, Math.min(fw, fh) * 0.3, COL[m.color]);
+    G.restore();
+  });
+  if (state.sticker) {
+    const k = clamp(state.sticker.t / 0.8, 0, 1), s = 1 + (1 - ease(k)) * 1.5;
+    G.save(); G.globalAlpha = k; G.translate(W / 2, 80); G.rotate((1 - ease(k)) * 6); G.scale(s, s);
+    drawSticker(0, 0, 56, state.sticker.k); G.restore(); G.globalAlpha = 1;
+  }
+  const A = resultBtn(0), B = resultBtn(1);
+  bigButton(A, '#4DB84A'); iconReplay(A.x + A.w / 2, A.y + A.h / 2, 90);
+  bigButton(B, '#FFB547'); iconHouse(B.x + B.w / 2, B.y + B.h / 2 + 6, 80);
+  drawParticles();
+  drawCorner();
+}
+
+const scenes = {
+  figures: { // every customer, picture and paint side by side with its name, for the outline check
+    update(dt) { state.t += dt; },
+    draw() {
+      G.fillStyle = '#EAF7F2'; G.fillRect(0, 0, W, H);
+      ['rabbit', 'frog', 'bear', 'cat'].forEach((k, i) => { const x = 200 + i * 290; drawAnimal(k, x, 290, 70, 'wait', 0); text(k, x, 320, 26, OUT); });
+      MISSIONS.forEach((m, i) => { const x = 90 + i * 157; drawItem(m.item, x, 420, 50, COL[m.color]); text(m.item, x, 495, 22, OUT); });
+      PAINTS.forEach((k, i) => { const x = 120 + i * 140; drawPot(k, x, H - 110, 90, 100); text(k, x, H - 40, 22, OUT); });
+      state.layers = [{ key: 'red', amt: 1 }, { key: 'yellow', amt: 1 }];
+      drawBeaker({ x: 960, y: H - 205, w: 130, h: 140, cx: 1025, bottom: H - 65 }, 0); text('beaker', 1025, H - 40, 22, OUT);
+    },
+  },
+  title: { update: updateTitle, draw: drawTitle },
+  play: { update: updatePlay, draw: drawPlay },
+  results: { update: updateResults, draw: drawResults },
+};
+
+// ---- Loop: fixed step, frame time clamped ---------------------------------------------
+function step() {
+  if (pressed('KeyM')) { setMuted(!muted); hit.delete('KeyM'); }
+  scenes[scene].update(STEP); hit.clear(); ptr.length = 0;
+}
+let last, acc = 0, ALPHA = 1; // ALPHA: how far the frame is between the last two steps
+function tick() {
+  const now = clock.now();
+  acc += Math.min(now - last, 0.25); last = now; // a stall never fast-forwards the game
+  while (acc >= STEP) { step(); acc -= STEP; }
+  ALPHA = acc / STEP;
+  drawFrame();
+}
+function drawFrame() { G = ctx; scenes[scene].draw(); }
+function frame() { tick(); requestAnimationFrame(frame); }
+// A headless browser on a time budget runs timers but almost no animation frames: a timer
+// ticks when no frame has come for 100 ms on a visible page; a hidden tab stays paused.
+function timer() { if (document.visibilityState === 'visible' && clock.now() - last > 0.1) tick(); }
+
+// ---- What a check can read and drive (?manual=1 stops the loop; players never see it) ----
+window.game = {
+  get scene() { return scene; },
+  get state() { return state; },
+  press(code) { hit.add(code); },
+  hold(code, on) { on ? down.add(code) : down.delete(code); },
+  tap(x, y) { ptr.push({ type: 'down', x, y }, { type: 'up', x, y }); },
+  get events() { return events; }, // the loop steps; a check empties it
+  step(n = 1, draw = true, alpha = 1) {
+    for (let i = 0; i < n; i++) step();
+    if (draw) { ALPHA = alpha; drawFrame(); }
+  },
+};
+
+addEventListener('resize', fit); fit();
+reset();
+scene = params.get('scene') || 'title';
+if (scene === 'play') { state.mi = clamp(Number(params.get('m')) || 0, 0, MISSIONS.length - 1); beginMission(); } // ?m=6: open on customer 7
+if (scene === 'results') { state.stars = MISSIONS.length; save.stickers = 3; state.sticker = { k: 2, t: 0 }; state.waitUntil = 99; }
+last = clock.now();
+if (params.get('manual') === '1') drawFrame();
+else { requestAnimationFrame(frame); setInterval(timer, 50); }
+</script>
+<script>
+// Full screen: the first tap on this page hides the browser bars (from the home screen it is full already).
+// pointerup, not pointerdown: a touch counts as a user gesture only when it ends.
+(function () {
+  var d = document, el = d.documentElement, req = el.requestFullscreen || el.webkitRequestFullscreen;
+  if (!req || matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches || navigator.standalone) return;
+  d.addEventListener('pointerup', function () {
+    if (d.fullscreenElement || d.webkitFullscreenElement) return;
+    try { var p = req.call(el, { navigationUI: 'hide' }); if (p && p.catch) p.catch(function () {}); } catch (e) { /* not allowed here: stay as is */ }
+  }, { once: true, capture: true });
+})();
+</script>
+</body>
+</html>

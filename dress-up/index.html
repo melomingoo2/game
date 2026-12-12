@@ -1,0 +1,1302 @@
+<!doctype html>
+<!-- PROTOTYPE - NOT FOR PRODUCTION -->
+<!-- Question: 만 6세가 공주님·왕자님을 마음대로 예쁘게 꾸미고, 초대받은 축제에 입장시키는 일을 즐기는가? -->
+<!-- Date: 2026-12-11 -->
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#FFF0F6">
+<meta name="title-en" content="Royal Dress-Up">
+<title>공주님 왕자님 옷 입히기</title>
+<style>
+  html, body {
+    margin: 0; height: 100%; background: #FFF0F6; overflow: hidden;
+    touch-action: none; user-select: none; -webkit-user-select: none;
+    -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
+    overscroll-behavior: none;
+  }
+  #wrap {
+    position: fixed;
+    top: env(safe-area-inset-top, 0px); bottom: env(safe-area-inset-bottom, 0px);
+    left: env(safe-area-inset-left, 0px); right: env(safe-area-inset-right, 0px);
+    display: flex; align-items: center; justify-content: center;
+  }
+  canvas { display: block; touch-action: none; }
+  #rotate {
+    display: none; position: fixed; inset: 0; z-index: 10; background: #FFF0F6;
+    flex-direction: column; align-items: center; justify-content: center; gap: 24px;
+    font: bold 40px "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif; color: #3B3F5C;
+  }
+  @media (orientation: portrait) { #rotate { display: flex; } }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="game"></canvas></div>
+<div id="rotate">
+  <svg width="220" height="180" viewBox="0 0 220 180" aria-hidden="true">
+    <rect x="70" y="10" width="80" height="140" rx="14" fill="#fff" stroke="#3B3F5C" stroke-width="6" opacity="0.45"/>
+    <rect x="40" y="60" width="140" height="80" rx="14" fill="#5AA9E6" stroke="#3B3F5C" stroke-width="6"/>
+    <path d="M160 30 q40 10 36 50" fill="none" stroke="#3B3F5C" stroke-width="6" stroke-linecap="round"/>
+    <path d="M184 70 l12 12 l10 -16" fill="none" stroke="#3B3F5C" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+  <div>가로로 돌려 주세요</div>
+</div>
+<script>
+// Language for the whole six-year service: picked on the hub and kept in localStorage
+// ('six-year.lang'); ?lang=ko or ?lang=en in the address picks it too, and is kept.
+window.LANG = (function () {
+  var q = new URLSearchParams(location.search).get('lang'), l = null;
+  try { if (q === 'ko' || q === 'en') localStorage.setItem('six-year.lang', q); l = localStorage.getItem('six-year.lang'); } catch (e) { l = q; }
+  return l === 'en' ? 'en' : 'ko';
+})();
+document.documentElement.lang = window.LANG;
+</script>
+<script src="config.js"></script>
+<script src="reward.js"></script>
+<script>document.write('<script src="' + (window.LANG === 'en' ? 'voice.en.js' : 'voice.js') + '"><\/script>');</script>
+<script>
+'use strict';
+// 공주님 왕자님 옷 입히기 (Royal Dress-Up): a dress-up game for ~6-year-olds. Pick a princess or a
+// prince, then dress them for three parties (a ball, a garden tea party, a night star festival):
+// gowns, suits, hair, crowns, shoes, things to hold, capes and wings, each in any colour. Tap a piece
+// (or drag it onto the child) to put it on; the star button takes them into the party, where they
+// twirl and a photo is taken. Nothing is wrong: an outfit in the invitation's colour gets hearts.
+const LANG = window.LANG; // 'ko' or 'en'
+if (LANG === 'en') document.querySelector('#rotate div').textContent = 'Please turn sideways';
+
+// ---- Built to be checked ----------------------------------------------------------------
+const params = new URLSearchParams(location.search);
+const tune = new Proxy({}, { get: (_, k) => CONFIG[k].value }); // live: tune.danceTime is CONFIG.danceTime.value
+const STEP = 1 / 60;            // simulation step in seconds; motion is per second, never per frame
+let W = 1280, H = 720;          // logical size: W fixed, H follows the screen (720 at 16:9, 800 at 16:10, 960 at 4:3)
+const FONT = '"Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif';
+const TITLE = LANG === 'en' ? 'Royal Dress-Up' : '공주님 왕자님 옷 입히기';
+const HUB_URL = '../index.html'; // the hub page: six-year/index.html, one folder up from six-year/<name>/
+const SAVE_KEY = 'dress-up.v1';
+const GAME_ID = 'dress-up'; // this game's name for the shared sticker-board reward (reward.js)
+const clock = window.GAME_CLOCK || { now: () => performance.now() / 1000 }; // a check may inject one
+const CHECKED = !!(window.GAME_CLOCK || navigator.webdriver); // a check: fresh save so runs repeat
+let seed;
+function rng() { // mulberry32; every gameplay random call reads this, never Math.random
+  seed = (seed + 0x6D2B79F5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), seed | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const ease = k => k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+const events = []; // window.game.events: anything the game wants a run to see
+const S = Math.sin;
+
+
+// ---- Screen ---------------------------------------------------------------------------
+const wrap = document.getElementById('wrap');
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+let G = ctx; // the context the drawing helpers use: ctx, or a layer's while it is made
+let bg = null; // the background, drawn once per size
+function fit() { // fills the safe area at 4:3, 16:10 or 16:9
+  const aw = wrap.clientWidth || innerWidth, ah = wrap.clientHeight || innerHeight;
+  H = Math.round(Math.min(960, Math.max(720, W * ah / aw)));
+  const k = Math.min(aw / W, ah / H);
+  const r = Math.min(k * (devicePixelRatio || 1), 2.5);
+  canvas.width = Math.round(W * r); canvas.height = Math.round(H * r);
+  canvas.style.width = Math.round(W * k) + 'px'; canvas.style.height = Math.round(H * k) + 'px';
+  ctx.setTransform(r, 0, 0, r, 0, 0); ctx.imageSmoothingEnabled = true;
+  const c = document.createElement('canvas'); c.width = canvas.width; c.height = canvas.height;
+  const g = c.getContext('2d'); g.setTransform(r, 0, 0, r, 0, 0); G = g; drawBackground(); G = ctx; bg = c;
+}
+const OUT = '#3B3F5C'; // outline colour of every figure
+function text(s, x, y, size, c, align = 'center', outline = null) {
+  G.font = `bold ${size}px ${FONT}`; G.textAlign = align; G.textBaseline = 'middle';
+  if (outline) { G.lineJoin = 'round'; G.lineWidth = size * 0.2; G.strokeStyle = outline; G.strokeText(s, x, y); }
+  G.fillStyle = c; G.fillText(s, x, y);
+}
+function rr(x, y, w, h, r) { // rounded rect path (no ctx.roundRect: older iPads)
+  r = Math.min(r, w / 2, h / 2);
+  G.beginPath(); G.moveTo(x + r, y);
+  G.arcTo(x + w, y, x + w, y + h, r); G.arcTo(x + w, y + h, x, y + h, r);
+  G.arcTo(x, y + h, x, y, r); G.arcTo(x, y, x + w, y, r); G.closePath();
+}
+function fillStroke(col, lw = 0, stroke = OUT) {
+  if (col) { G.fillStyle = col; G.fill(); }
+  if (lw) { G.lineWidth = lw; G.strokeStyle = stroke; G.lineJoin = 'round'; G.stroke(); }
+}
+function ell(x, y, rx, ry, col, rot = 0, lw = 0, stroke = OUT) { G.beginPath(); G.ellipse(x, y, Math.abs(rx), Math.abs(ry), rot, 0, Math.PI * 2); fillStroke(col, lw, stroke); }
+function poly(pts, col, lw = 0, stroke = OUT) {
+  G.beginPath(); G.moveTo(pts[0], pts[1]);
+  for (let i = 2; i < pts.length; i += 2) G.lineTo(pts[i], pts[i + 1]);
+  G.closePath(); fillStroke(col, lw, stroke);
+}
+function line(pts, lw, col) {
+  G.beginPath(); G.moveTo(pts[0], pts[1]);
+  for (let i = 2; i < pts.length; i += 2) G.lineTo(pts[i], pts[i + 1]);
+  G.lineWidth = lw; G.strokeStyle = col; G.lineCap = 'round'; G.lineJoin = 'round'; G.stroke();
+}
+function starPath(x, y, R, r, rot = 0, n = 5) {
+  G.beginPath();
+  for (let i = 0; i < n * 2; i++) {
+    const a = rot - Math.PI / 2 + i * Math.PI / n, d = i % 2 ? r : R;
+    G.lineTo(x + Math.cos(a) * d, y + Math.sin(a) * d);
+  }
+  G.closePath();
+}
+function heartPath(x, y, s) {
+  G.beginPath(); G.moveTo(x, y + s * 0.35);
+  G.bezierCurveTo(x - s * 0.9, y - s * 0.2, x - s * 0.45, y - s * 0.85, x, y - s * 0.38);
+  G.bezierCurveTo(x + s * 0.45, y - s * 0.85, x + s * 0.9, y - s * 0.2, x, y + s * 0.35); G.closePath();
+}
+function shade(hex, f = 0.75) { const n = parseInt(hex.slice(1), 16); return '#' + [n >> 16, (n >> 8) & 255, n & 255].map(v => Math.round(v * f).toString(16).padStart(2, '0')).join(''); }
+/** Splits a line into rows that fit width w at the given size (breaks at spaces). */
+function wrapText(s, w, size) {
+  G.font = `bold ${size}px ${FONT}`;
+  const words = s.split(' '), rows = []; let cur = '';
+  for (const wd of words) { const t = cur ? cur + ' ' + wd : wd; if (G.measureText(t).width > w && cur) { rows.push(cur); cur = wd; } else cur = t; }
+  if (cur) rows.push(cur);
+  return rows;
+}
+
+// ---- Layout (logical px) ----------------------------------------------------------------
+const homeBtn = () => ({ x: 24, y: 22, w: 104, h: 104 });
+const muteBtn = () => ({ x: W - 128, y: 22, w: 104, h: 104 });
+const resetBtn = () => ({ x: W - 256, y: 22, w: 104, h: 104 });
+const inside = (t, R) => t.x >= R.x && t.x <= R.x + R.w && t.y >= R.y && t.y <= R.y + R.h;
+const stageRect = () => ({ x: 24, y: 140, w: 620, h: H - 160 });
+const inviteBtn = () => { const R = stageRect(); return { x: R.x + 14, y: R.y + 14, w: 128, h: 104 }; };
+const doneBtn = () => { const R = stageRect(); return { x: R.x + R.w - 150, y: R.y + R.h - 150, w: 134, h: 134 }; };
+const tabRect = i => ({ x: 672 + i * 96, y: 150, w: 88, h: 88 });
+const cardH = () => Math.min(200, (H - 392) / 2);
+const cardRect = i => ({ x: 672 + (i % 3) * 194, y: 258 + Math.floor(i / 3) * (cardH() + 12), w: 180, h: cardH() });
+const swatchY = () => Math.min(H - 92, 258 + 2 * cardH() + 34);
+const swatchRect = i => ({ x: 672 + i * 72, y: swatchY(), w: 64, h: 64 });
+const panelRect = () => ({ x: 660, y: 138, w: 596, h: swatchY() + 80 - 138 });
+const pickCard = i => ({ x: W / 2 - 410 + i * 430, y: 140, w: 390, h: H - 330 });
+const skinBtn = i => ({ x: W / 2 + (i - 1) * 124 - 46, y: H - 166, w: 92, h: 92 });
+/** Where the child stands in a rect (feet at y), and how big. */
+function kidAt(R) { const s = Math.min(0.95, (R.h - 40) / 690); return { x: R.x + R.w / 2 - 20 * s, y: R.y + R.h - 26 * s, s }; }
+
+// ---- Colours ------------------------------------------------------------------------------
+const DRESS_COLORS = window.DRESS_COLORS, HAIR_COLORS = window.HAIR_COLORS, SKINS = window.SKINS, EVENTS = window.EVENTS;
+const paletteOf = k => (k === 'hair' ? HAIR_COLORS : DRESS_COLORS);
+const colHex = (k, key) => (paletteOf(k).find(c => c.key === key) || paletteOf(k)[0]).col;
+const GOLD = '#FFCB45', GOLD_D = '#D9A21E';
+function tint(hex, k) { const n = parseInt(hex.slice(1), 16); return '#' + [n >> 16, (n >> 8) & 255, n & 255].map(v => Math.round(v + (255 - v) * k).toString(16).padStart(2, '0')).join(''); }
+const trim = c => (c === '#FFFFFF' ? '#FFC2DA' : '#FFFFFF'); // a trim that shows on any dress colour
+function rrp(x, y, w, h, r, col, lw = 6) { rr(x, y, w, h, r); fillStroke(col, lw); }
+function gradV(y0, y1, c0, c1) { const g = G.createLinearGradient(0, y0, 0, y1); g.addColorStop(0, c0); g.addColorStop(1, c1); return g; }
+function eo(x, y, rx, ry, rot = 0) { G.moveTo(x + rx * Math.cos(rot), y + rx * Math.sin(rot)); G.ellipse(x, y, rx, ry, rot, 0, Math.PI * 2); }
+/** Fills overlapping shapes as one, with a single outline round the whole (curls, braids). */
+function blob(fn, col, lw = 12) { G.beginPath(); fn(); G.lineWidth = lw; G.strokeStyle = OUT; G.lineJoin = 'round'; G.stroke(); G.fillStyle = col; G.fill(); }
+/** A wavy hem from x0 to x1 at y (the path goes on from where it is). */
+function scallops(x0, x1, y, n, depth) { const w = (x1 - x0) / n; for (let i = 0; i < n; i++) { const a = x0 + i * w; G.quadraticCurveTo(a + w / 2, y + depth, a + w, y); } }
+function sparkleDots(pts, t, col = '#FFFFFF') {
+  for (const [x, y, r] of pts) { const k = 0.6 + 0.4 * S(t * 5 + x * 0.1 + y * 0.07); G.globalAlpha = k; starPath(x, y, r * k + 2, (r * k + 2) * 0.4, 0, 4); G.fillStyle = col; G.fill(); }
+  G.globalAlpha = 1;
+}
+function bowAt(x, y, s, col) {
+  for (const d of [-1, 1]) { G.beginPath(); G.moveTo(x, y); G.quadraticCurveTo(x + d * 30 * s, y - 28 * s, x + d * 36 * s, y); G.quadraticCurveTo(x + d * 30 * s, y + 28 * s, x, y); fillStroke(col, 5); }
+  for (const d of [-1, 1]) poly([x - 4 * s, y + 4 * s, x + d * 18 * s, y + 34 * s, x + d * 6 * s, y + 36 * s], col, 4);
+  ell(x, y, 9 * s, 9 * s, col, 0, 5);
+}
+
+// ---- The child (child space: feet at 0, up is negative y; the head is centred at 0, -440) ----
+const FRONTS = {
+  straight(c) {
+    G.beginPath(); G.arc(0, -440, 117, Math.PI * 0.97, Math.PI * 2.03);
+    const xs = [104, 62, 20, -22, -64, -106];
+    G.quadraticCurveTo(112, -446, 104, -462);
+    for (let i = 0; i < xs.length - 1; i++) G.quadraticCurveTo((xs[i] + xs[i + 1]) / 2, -432, xs[i + 1], -462);
+    G.quadraticCurveTo(-112, -446, -117, -429); G.closePath(); fillStroke(c, 6);
+  },
+  side(c) { G.beginPath(); G.arc(0, -440, 117, Math.PI * 0.97, Math.PI * 2.03); G.bezierCurveTo(80, -416, -10, -506, -117, -429); G.closePath(); fillStroke(c, 6); },
+  spiky(c) {
+    G.beginPath(); G.arc(0, -440, 121, Math.PI * 0.95, Math.PI * 2.05);
+    for (const [x, y] of [[108, -458], [84, -446], [62, -474], [36, -450], [10, -478], [-16, -452], [-42, -476], [-68, -450], [-92, -470], [-112, -446]]) G.lineTo(x, y);
+    G.closePath(); fillStroke(c, 6);
+  },
+  curls(c) { blob(() => { for (let a = 196; a <= 344; a += 21) { const r = a * Math.PI / 180; eo(Math.cos(r) * 98, -448 + Math.sin(r) * 98, 36, 34); } }, c); },
+};
+function hairShine() { G.beginPath(); G.arc(-24, -468, 72, Math.PI * 1.12, Math.PI * 1.42); G.lineWidth = 9; G.strokeStyle = 'rgba(255,255,255,0.45)'; G.lineCap = 'round'; G.stroke(); }
+const backCap = c => ell(0, -446, 122, 112, c, 0, 6);
+const HAIRS = {
+  long: { front: 'side', back(c) {
+    G.beginPath(); G.moveTo(-112, -470); G.bezierCurveTo(-176, -380, -156, -262, -132, -214);
+    scallops(-132, 132, -214, 4, 26); G.bezierCurveTo(156, -262, 176, -380, 112, -470);
+    G.quadraticCurveTo(0, -600, -112, -470); G.closePath(); fillStroke(c, 6);
+    for (const d of [-1, 1]) { G.beginPath(); G.moveTo(d * 128, -400); G.quadraticCurveTo(d * 150, -320, d * 122, -250); G.lineWidth = 4; G.strokeStyle = shade(c, 0.8); G.stroke(); }
+  } },
+  twin: { front: 'straight', back(c) {
+    backCap(c);
+    for (const d of [-1, 1]) { G.beginPath(); G.moveTo(d * 100, -486); G.bezierCurveTo(d * 236, -476, d * 222, -300, d * 146, -246); G.bezierCurveTo(d * 176, -330, d * 150, -420, d * 104, -444); G.closePath(); fillStroke(c, 6); }
+  }, extra() { for (const d of [-1, 1]) { ell(d * 114, -474, 17, 17, '#FF6FA8', 0, 5); ell(d * 110, -480, 5, 5, 'rgba(255,255,255,0.7)'); } } },
+  bun: { front: 'straight', back(c) { ell(0, -568, 54, 50, c, 0, 6); G.beginPath(); G.arc(0, -572, 26, 0.5, 4.6); G.lineWidth = 4; G.strokeStyle = shade(c, 0.8); G.stroke(); backCap(c); } },
+  curly: { front: 'curls', back(c) { blob(() => { for (let a = 140; a <= 400; a += 20) { const r = a * Math.PI / 180; eo(Math.cos(r) * 112, -440 + Math.sin(r) * 112, 44, 44); } eo(-120, -370, 40, 40); eo(120, -370, 40, 40); }, c); } },
+  braid: { front: 'side', back(c) {
+    backCap(c);
+    const pts = [[104, -392], [114, -352], [121, -312], [125, -272], [127, -234]];
+    blob(() => { for (const [x, y] of pts) eo(x, y, 27, 24); }, c);
+    for (const [x, y] of pts) { G.beginPath(); G.arc(x - 6, y - 4, 16, 0.2, 1.6); G.lineWidth = 4; G.strokeStyle = shade(c, 0.78); G.stroke(); }
+    poly([118, -214, 138, -214, 146, -184, 112, -186], c, 5); ell(127, -214, 14, 10, '#FF6FA8', 0, 4);
+  } },
+  short: { front: 'spiky', back(c) { ell(0, -448, 121, 110, c, 0, 6); } },
+};
+/** The undressed looks: a plain slip dress, or a white shirt and shorts. */
+const BASES = {
+  princess: { body() {
+    G.beginPath(); G.moveTo(-50, -338); G.quadraticCurveTo(0, -348, 50, -338); G.lineTo(62, -228); G.lineTo(102, -132);
+    scallops(102, -102, -132, 6, 12); G.lineTo(-62, -228); G.closePath(); fillStroke('#FFF6EE', 6);
+    for (let x = -88; x <= 88; x += 22) ell(x, -138, 4, 4, '#FFB3CF');
+  } },
+  prince: { sleeve: 'puff', sleeveCol: () => '#FFFFFF',
+    legs() { rrp(-50, -218, 100, 84, 18, '#6B7FB8'); line([0, -200, 0, -140], 4, '#4F5F94'); },
+    body() { rrp(-56, -340, 112, 132, 36, '#FFFFFF'); poly([-22, -340, 0, -316, 22, -340], '#EDEDF5', 4); for (const y of [-300, -270, -240]) ell(0, y, 5, 5, '#C9CCE0'); } },
+};
+function sleeves(d, sx, sy, hx, hy, dress, dc) {
+  const sl = dress.sleeve, sc = dress.sleeveCol ? dress.sleeveCol(dc) : dc;
+  if (sl === 'long' || sl === 'longPuff') { const ex = sx + (hx - sx) * 0.84, ey = sy + (hy - sy) * 0.84; line([sx, sy, ex, ey], 46, OUT); line([sx, sy, ex, ey], 34, sc); if (dress.cuff) ell(ex, ey, 20, 18, dress.cuff, 0, 5); }
+  if (sl === 'puff' || sl === 'longPuff') ell(sx + d * 6, sy + 6, 32, 28, sc, 0, 6);
+}
+function drawFace(kid, t, o) {
+  const blink = !o.happy && (t % 3.3) < 0.13;
+  for (const d of [-1, 1]) {
+    const ex = d * 38, ey = -420;
+    if (o.happy) { G.beginPath(); G.arc(ex, ey + 6, 14, Math.PI * 1.15, Math.PI * 1.85); G.lineWidth = 6; G.strokeStyle = OUT; G.lineCap = 'round'; G.stroke(); }
+    else if (blink) line([ex - 13, ey, ex + 13, ey], 5, OUT);
+    else {
+      ell(ex, ey, 16, 20, '#3A2C4A'); ell(ex + 5, ey - 7, 6.5, 7.5, '#FFFFFF'); ell(ex - 5, ey + 8, 3, 3, '#FFFFFF');
+      if (kid.who === 'princess') for (const k of [0, 1]) line([ex + d * 12, ey - 14 + k * 8, ex + d * 24, ey - 20 + k * 9], 4, OUT);
+    }
+    ell(d * 64, -390, 19, 11, 'rgba(255,110,140,0.42)');
+  }
+  if (o.happy) { G.beginPath(); G.moveTo(-18, -394); G.quadraticCurveTo(0, -364, 18, -394); G.closePath(); fillStroke('#E8566E', 4); }
+  else { G.beginPath(); G.arc(0, -400, 12, 0.3, Math.PI - 0.3); G.lineWidth = 5; G.strokeStyle = OUT; G.lineCap = 'round'; G.stroke(); }
+  ell(0, -406, 4, 3, 'rgba(160,90,70,0.45)');
+}
+/**
+ * The child, feet at (x, y), scale s. kid: { who: 'princess' | 'prince', skin: 0..2 };
+ * worn: { kind: { id, col } }. o.t, o.hop, o.bounce, o.twirl (x scale), o.happy, o.wave.
+ */
+function drawKid(x, y, s, kid, worn, o = {}) {
+  const t = o.t || 0, skin = SKINS[kid.skin] || SKINS[0];
+  const item = k => (worn[k] && ITEMS[worn[k].id]) || null, pc = k => (worn[k] ? colHex(k, worn[k].col) : null);
+  const dress = item('dress') || BASES[kid.who], dc = pc('dress'), hair = item('hair'), cape = item('cape'), held = item('hand');
+  G.save(); G.translate(x, y);
+  if (o.hop) G.translate(0, -S(clamp(o.hop, 0, 1) * Math.PI) * 26 * s);
+  if (o.bounce) G.translate(0, -Math.abs(S(t * 7)) * 14 * s);
+  G.scale(s * (o.twirl === undefined ? 1 : o.twirl), s);
+  ell(0, 0, 160, 20, 'rgba(60,40,90,0.16)');
+  if (cape) cape.back(pc('cape'), t);
+  if (hair) hair.back(pc('hair'), t);
+  for (const d of [-1, 1]) rrp(d < 0 ? -44 : 10, -212, 34, 200, 16, skin, 6);
+  if (dress.legs) dress.legs(dc, t);
+  const handAt = d => (d < 0 && o.wave ? [-150, -380 + S(t * 9) * 24] : [d * 92, -196]);
+  for (const d of [-1, 1]) {
+    const [hx, hy] = handAt(d), sx = d * 50, sy = -318;
+    line([sx, sy, hx, hy], 40, OUT); line([sx, sy, hx, hy], 28, skin);
+    sleeves(d, sx, sy, hx, hy, dress, dc);
+  }
+  rrp(-14, -356, 28, 34, 10, skin, 5);
+  dress.body(dc, t);
+  G.save(); if (dress.long) { G.beginPath(); G.rect(-300, -28, 600, 60); G.clip(); }
+  if (item('shoes')) item('shoes').draw(pc('shoes'), t); else for (const d of [-1, 1]) ell(d * 32, -12, 28, 13, '#FFFFFF', 0, 5);
+  G.restore();
+  if (cape && cape.front) cape.front(pc('cape'), t);
+  for (const d of [-1, 1]) { const [hx, hy] = handAt(d); ell(hx, hy, 17, 17, skin, 0, 5); }
+  for (const d of [-1, 1]) ell(d * 102, -430, 16, 22, skin, 0, 5);
+  ell(0, -440, 104, 98, skin, 0, 6);
+  drawFace(kid, t, o);
+  if (hair) { FRONTS[hair.front](pc('hair')); hairShine(); if (hair.extra) hair.extra(); }
+  if (item('crown')) item('crown').draw(pc('crown'), t);
+  if (held) held.draw(pc('hand'), t);
+  G.restore();
+}
+
+// ---- The wardrobe: every piece, in child space ----------------------------------------------
+const ITEMS = {};
+const add = (kind, list) => { for (const [id, def] of Object.entries(list)) ITEMS[id] = Object.assign({ kind }, def); };
+const hairBox = [0, -430, 330];
+for (const id of Object.keys(HAIRS)) ITEMS[id] = Object.assign({ kind: 'hair', box: hairBox }, HAIRS[id]);
+function ballSkirt(c, t, w, hem) {
+  G.beginPath(); G.moveTo(-50, -224); G.bezierCurveTo(-84, -160, -w * 0.94, -92, -w, hem);
+  scallops(-w, w, hem, 6, 20); G.bezierCurveTo(w * 0.94, -92, 84, -160, 50, -224); G.closePath();
+  G.fillStyle = gradV(-224, hem + 10, tint(c, 0.5), c); G.fill(); G.lineWidth = 6; G.strokeStyle = OUT; G.lineJoin = 'round'; G.stroke();
+  for (const x of [-120, -60, 0, 60, 120]) { G.beginPath(); G.moveTo(x * 0.22, -214); G.quadraticCurveTo(x * 0.7, -110, x * w / 208, hem - 12); G.lineWidth = 4; G.strokeStyle = shade(c, 0.86); G.stroke(); }
+}
+function bodice(c, top = -338) { rrp(-54, top, 108, 124 + (-338 - top), 38, c); }
+function princeJacket() { G.beginPath(); G.moveTo(-60, -332); G.lineTo(-66, -150); G.lineTo(-22, -168); G.lineTo(0, -204); G.lineTo(22, -168); G.lineTo(66, -150); G.lineTo(60, -332); G.quadraticCurveTo(0, -352, -60, -332); G.closePath(); }
+add('dress', {
+  ballGown: { def: 'pink', long: true, sleeve: 'puff', box: [0, -180, 450], body(c, t) {
+    ballSkirt(c, t, 208, -22);
+    sparkleDots([[-120, -70, 8], [-40, -126, 6], [70, -92, 8], [130, -46, 6], [10, -52, 7], [-90, -156, 5]], t);
+    bodice(c); G.beginPath(); G.moveTo(-50, -326); G.quadraticCurveTo(-25, -304, 0, -322); G.quadraticCurveTo(25, -304, 50, -326); G.lineWidth = 6; G.strokeStyle = trim(c); G.stroke();
+    rrp(-56, -238, 112, 24, 12, trim(c), 5); bowAt(46, -226, 0.9, tint(c, 0.6)); ell(0, -298, 9, 11, '#FFFFFF', 0, 4);
+  } },
+  puffDress: { def: 'yellow', sleeve: 'puff', box: [0, -235, 340], body(c, t) {
+    G.beginPath(); G.moveTo(-48, -230); G.lineTo(-150, -122); scallops(-150, 150, -122, 6, 18); G.lineTo(48, -230); G.closePath(); fillStroke(tint(c, 0.55), 6);
+    G.beginPath(); G.moveTo(-48, -230); G.lineTo(-122, -142); scallops(-122, 122, -142, 5, 18); G.lineTo(48, -230); G.closePath();
+    G.fillStyle = gradV(-230, -130, tint(c, 0.3), c); G.fill(); G.lineWidth = 6; G.strokeStyle = OUT; G.stroke();
+    sparkleDots([[-70, -170, 6], [40, -190, 5], [90, -150, 6], [-20, -150, 5]], t);
+    bodice(c, -336); rrp(-56, -240, 112, 20, 10, trim(c), 5); bowAt(0, -316, 1, trim(c));
+  } },
+  layerGown: { def: 'purple', long: true, box: [0, -180, 450], body(c, t) {
+    for (const [y0, y1, w0, w1, col] of [[-100, -22, 150, 206, c], [-166, -94, 100, 154, tint(c, 0.4)], [-232, -160, 52, 104, c]]) {
+      G.beginPath(); G.moveTo(-w0, y0); G.lineTo(-w1, y1); scallops(-w1, w1, y1, Math.round(w1 / 34), 18); G.lineTo(w0, y0); G.closePath(); fillStroke(col, 6);
+      for (let x = -w1 + 22; x < w1; x += 40) ell(x, y1 - 10, 4, 4, 'rgba(255,255,255,0.8)');
+    }
+    bodice(c); rrp(-78, -346, 156, 30, 15, trim(c), 5);
+    for (let x = -64; x <= 64; x += 16) ell(x, -318, 5, 5, trim(c), 0, 3);
+    sparkleDots([[-130, -50, 7], [120, -64, 7], [-60, -128, 5], [70, -200, 5]], t);
+  } },
+  petalDress: { def: 'mint', sleeve: 'puff', box: [0, -235, 340], body(c) {
+    const petal = (xTip, yTip, col) => { const xt = xTip * 0.35; G.beginPath(); G.moveTo(xt - 12, -230); G.quadraticCurveTo(xTip - 34, (yTip - 230) / 2 - 40, xTip, yTip); G.quadraticCurveTo(xTip + 34, (yTip - 230) / 2 - 40, xt + 12, -230); G.closePath(); fillStroke(col, 5); };
+    for (const x of [-120, -72, -24, 24, 72, 120]) petal(x, -116, tint(c, 0.5));
+    for (const x of [-96, -48, 0, 48, 96]) petal(x, -128, c);
+    bodice(c, -336); rrp(-56, -242, 112, 18, 9, '#7FD48A', 4);
+    for (const d of [-1, 1]) ell(d * 22, -334, 24, 10, '#7FD48A', d * 0.4, 4);
+    for (const x of [-30, 0, 30]) { ell(x, -233, 7, 7, '#FFFFFF', 0, 3); ell(x, -233, 3, 3, '#FFE36B'); }
+  } },
+  princeSuit: { def: 'blue', sleeve: 'long', cuff: GOLD, box: [0, -190, 420],
+    legs() { for (const d of [-1, 1]) { rrp(d < 0 ? -48 : 8, -216, 40, 198, 14, '#FFFFFF'); line([d * 28, -200, d * 28, -34], 5, GOLD); } },
+    body(c) {
+      princeJacket(); fillStroke(c, 6);
+      poly([-20, -342, 20, -342, 0, -292], '#FFFFFF', 5);
+      G.save(); princeJacket(); G.clip(); const sash = c === '#F0566A' ? '#7EC4F5' : '#F0566A'; line([-70, -330, 70, -190], 30, OUT); line([-70, -330, 70, -190], 20, sash); G.restore();
+      for (const y of [-300, -268, -236]) { ell(-26, y, 5, 5, GOLD, 0, 3); ell(26, y, 5, 5, GOLD, 0, 3); }
+      rrp(-62, -218, 124, 18, 6, '#5B4A8A', 4); rrp(-12, -222, 24, 26, 5, GOLD, 4);
+      for (const d of [-1, 1]) { rrp(d * 62 - 26, -348, 52, 18, 9, GOLD, 5); for (let k = 0; k < 5; k++) line([d * 62 - 18 + k * 9, -330, d * 62 - 18 + k * 9, -318], 4, GOLD_D); }
+      starPath(-30, -292, 13, 6); fillStroke(GOLD, 3);
+    } },
+  royalTunic: { def: 'red', sleeve: 'longPuff', cuff: '#FFFFFF', box: [0, -200, 380],
+    legs() { for (const d of [-1, 1]) rrp(d < 0 ? -46 : 10, -212, 36, 196, 16, '#F7F2FF', 5); },
+    body(c) {
+      G.beginPath(); G.moveTo(-58, -334); G.quadraticCurveTo(0, -350, 58, -334); G.lineTo(84, -140); scallops(84, -84, -140, 5, 16); G.closePath(); fillStroke(c, 6);
+      G.save(); G.clip(); for (let x = -90; x < 90; x += 36) line([x, -340, x + 20, -130], 10, 'rgba(255,255,255,0.18)'); G.restore();
+      rrp(-66, -228, 132, 20, 9, GOLD, 5); rrp(-12, -232, 24, 28, 6, '#FFFFFF', 4);
+      ell(0, -336, 42, 14, '#FFFFFF', 0, 5); heartPath(0, -280, 44); fillStroke(GOLD, 4);
+    } },
+});
+add('crown', {
+  tiara: { def: 'pink', box: [0, -560, 190], draw(c, t) {
+    G.beginPath(); G.moveTo(-72, -520); G.lineTo(-54, -566); G.lineTo(-30, -538); G.lineTo(0, -600); G.lineTo(30, -538); G.lineTo(54, -566); G.lineTo(72, -520); G.quadraticCurveTo(0, -556, -72, -520); G.closePath(); fillStroke(GOLD, 5);
+    ell(0, -566, 13, 15, c, 0, 4); ell(-50, -548, 8, 9, c, 0, 4); ell(50, -548, 8, 9, c, 0, 4); ell(-4, -572, 4, 5, 'rgba(255,255,255,0.8)');
+    sparkleDots([[0, -612, 7], [-66, -578, 5]], t);
+  } },
+  crown: { def: 'red', box: [0, -588, 200], draw(c, t) {
+    poly([-70, -566, -70, -622, -36, -590, 0, -642, 36, -590, 70, -622, 70, -566], GOLD, 5);
+    rrp(-74, -572, 148, 36, 10, GOLD, 5);
+    for (const [x, y, r] of [[-70, -626, 9], [70, -626, 9], [0, -646, 11]]) ell(x, y, r, r, GOLD, 0, 4);
+    ell(-40, -554, 9, 9, c, 0, 4); ell(0, -554, 12, 12, c, 0, 4); ell(40, -554, 9, 9, c, 0, 4);
+    sparkleDots([[52, -600, 6]], t);
+  } },
+  wreath: { def: 'pink', box: [0, -520, 270], draw(c) {
+    for (let a = 200; a <= 340; a += 20) { const r = a * Math.PI / 180, x = Math.cos(r) * 112, y = -440 + Math.sin(r) * 112; ell(x + 14, y + 6, 14, 7, '#7FD48A', r, 3); }
+    for (let a = 200; a <= 340; a += 20) {
+      const r = a * Math.PI / 180, x = Math.cos(r) * 112, y = -440 + Math.sin(r) * 112, col = (a / 20) % 2 ? c : tint(c, 0.5);
+      for (let i = 0; i < 5; i++) { const b = i * Math.PI * 0.4; ell(x + Math.cos(b) * 11, y + Math.sin(b) * 11, 10, 10, col, 0, 3); }
+      ell(x, y, 7, 7, '#FFE36B', 0, 3);
+    }
+  } },
+  bow: { def: 'red', box: [70, -530, 180], draw(c) {
+    bowAt(70, -526, 1.5, c);
+    for (const [x, y] of [[40, -538], [96, -538], [36, -514], [104, -514]]) ell(x, y, 5, 5, 'rgba(255,255,255,0.85)');
+  } },
+  starBand: { def: 'purple', box: [-20, -510, 270], draw(c, t) {
+    G.beginPath(); G.arc(0, -440, 114, Math.PI * 1.1, Math.PI * 1.9); G.lineWidth = 22; G.strokeStyle = OUT; G.lineCap = 'round'; G.stroke(); G.lineWidth = 12; G.strokeStyle = c; G.stroke();
+    starPath(-64, -530, 36, 16, -0.2); fillStroke(GOLD, 5); ell(-70, -536, 5, 6, 'rgba(255,255,255,0.8)');
+    sparkleDots([[-108, -570, 6], [-20, -566, 5]], t);
+  } },
+  featherHat: { def: 'blue', box: [30, -566, 260], draw(c) {
+    ell(98, -606, 14, 54, '#FFFFFF', 0.7, 5); line([62, -572, 128, -640], 3, '#C9CCE0');
+    G.beginPath(); G.ellipse(16, -556, 88, 46, -0.12, Math.PI, 0); G.closePath(); fillStroke(c, 6);
+    ell(14, -546, 112, 26, shade(c, 0.9), -0.12, 6); rrp(-62, -562, 150, 14, 6, GOLD, 4);
+  } },
+});
+add('shoes', {
+  sparkle: { def: 'pink', box: [0, -22, 150], draw(c, t) { for (const d of [-1, 1]) { ell(d * 32, -12, 30, 14, c, 0, 5); ell(d * 32 - 10, -18, 9, 4, 'rgba(255,255,255,0.8)', -0.2); ell(d * 40, -10, 5, 5, '#FFFFFF', 0, 3); } sparkleDots([[-58, -34, 6], [60, -36, 6]], t); } },
+  ribbon: { def: 'red', box: [0, -26, 150], draw(c) { for (const d of [-1, 1]) { ell(d * 32, -12, 30, 14, c, 0, 5); bowAt(d * 32, -22, 0.42, tint(c, 0.6)); } } },
+  ballet: { def: 'pink', box: [0, -48, 170], draw(c) { for (const d of [-1, 1]) { line([d * 27 - 14, -16, d * 27 + 14, -40, d * 27 - 14, -62, d * 27 + 14, -86], 5, c); ell(d * 32, -12, 30, 14, tint(c, 0.4), 0, 5); } } },
+  heart: { def: 'purple', box: [0, -22, 150], draw(c) { for (const d of [-1, 1]) { ell(d * 32, -12, 30, 14, c, 0, 5); heartPath(d * 34, -12, 18); fillStroke('#FFFFFF', 3); } } },
+  boots: { def: 'red', box: [0, -58, 180], draw(c) { for (const d of [-1, 1]) { rrp(d < 0 ? -50 : 6, -104, 44, 94, 16, c); ell(d * 32, -12, 32, 15, c, 0, 5); rrp(d < 0 ? -54 : 2, -110, 52, 18, 9, GOLD, 5); } } },
+});
+add('hand', {
+  wand: { def: 'yellow', box: [118, -276, 210], draw(c, t) {
+    line([96, -200, 136, -330], 11, OUT); line([96, -200, 136, -330], 5, '#FFFFFF');
+    starPath(140, -350, 36, 16, 0.2); fillStroke(c, 6); ell(132, -358, 6, 7, 'rgba(255,255,255,0.8)');
+    sparkleDots([[182, -380, 8], [104, -388, 7], [178, -318, 6]], t, '#FFE36B');
+  } },
+  bouquet: { def: 'pink', box: [92, -210, 150], draw(c) {
+    ell(60, -214, 14, 7, '#7FD48A', 0.5, 3); ell(124, -208, 14, 7, '#7FD48A', -0.5, 3);
+    for (const [x, y, r, k] of [[72, -226, 18, 0], [98, -238, 20, 1], [118, -222, 17, 0], [86, -210, 16, 1], [108, -208, 15, 0]]) { ell(x, y, r, r, k ? c : tint(c, 0.45), 0, 4); ell(x, y, r * 0.35, r * 0.35, '#FFE36B'); }
+    poly([66, -206, 118, -206, 92, -128], '#FFFFFF', 5); bowAt(92, -186, 0.45, tint(c, 0.5));
+  } },
+  scepter: { def: 'purple', box: [92, -262, 290], draw(c, t) {
+    line([92, -130, 92, -330], 15, OUT); line([92, -130, 92, -330], 8, GOLD);
+    rrp(76, -330, 32, 14, 6, GOLD, 4); ell(92, -350, 26, 26, c, 0, 6); ell(84, -358, 7, 8, 'rgba(255,255,255,0.7)');
+    starPath(92, -388, 15, 7); fillStroke(GOLD, 4); sparkleDots([[124, -380, 6]], t);
+  } },
+  fan: { def: 'blue', box: [126, -250, 200], draw(c) {
+    G.beginPath(); G.moveTo(92, -200); G.arc(92, -200, 94, -Math.PI * 0.64, -Math.PI * 0.06); G.closePath(); fillStroke(c, 5);
+    for (let k = 0; k <= 6; k++) { const a = -Math.PI * 0.64 + k * Math.PI * 0.58 / 6; line([92, -200, 92 + Math.cos(a) * 88, -200 + Math.sin(a) * 88], 3, shade(c, 0.8)); }
+    for (let k = 0; k <= 10; k++) { const a = -Math.PI * 0.64 + k * Math.PI * 0.58 / 10; ell(92 + Math.cos(a) * 96, -200 + Math.sin(a) * 96, 7, 7, '#FFFFFF', 0, 3); }
+    ell(92, -200, 9, 9, GOLD, 0, 4);
+  } },
+  kitten: { def: 'yellow', box: [122, -228, 140], draw(c) {
+    G.beginPath(); G.arc(150, -200, 26, 0.2, 2.6); G.lineWidth = 16; G.strokeStyle = OUT; G.lineCap = 'round'; G.stroke(); G.lineWidth = 8; G.strokeStyle = c; G.stroke();
+    ell(124, -196, 30, 26, c, 0, 5); ell(124, -188, 14, 14, '#FFFFFF');
+    for (const d of [-1, 1]) poly([128 + d * 18, -250, 128 + d * 22, -282, 128 + d * 4, -262], c, 4);
+    ell(128, -244, 28, 24, c, 0, 5);
+    for (const d of [-1, 1]) { ell(128 + d * 10, -246, 3.5, 5, OUT); ell(128 + d * 20, -236, 6, 3.5, 'rgba(255,110,140,0.45)'); }
+    poly([124, -238, 132, -238, 128, -233], '#F58BA8'); ell(124, -222, 6, 6, GOLD, 0, 3);
+  } },
+  heartBalloon: { def: 'red', box: [140, -470, 250], draw(c, t) {
+    const b = S(t * 2) * 8;
+    G.beginPath(); G.moveTo(96, -200); G.quadraticCurveTo(170, -330, 150, -476 + b); G.lineWidth = 3; G.strokeStyle = OUT; G.stroke();
+    heartPath(150, -530 + b, 90); fillStroke(c, 6); ell(128, -556 + b, 9, 14, 'rgba(255,255,255,0.6)', 0.5);
+  } },
+});
+add('cape', {
+  royalCape: { def: 'red', box: [0, -190, 440],
+    back(c) {
+      G.beginPath(); G.moveTo(-60, -330); G.bezierCurveTo(-120, -250, -180, -100, -192, -14); G.quadraticCurveTo(0, 12, 192, -14); G.bezierCurveTo(180, -100, 120, -250, 60, -330); G.closePath();
+      G.fillStyle = gradV(-330, 0, c, shade(c, 0.82)); G.fill(); G.lineWidth = 6; G.strokeStyle = OUT; G.stroke();
+      G.beginPath(); G.moveTo(-180, -30); G.quadraticCurveTo(0, -6, 180, -30); G.lineWidth = 8; G.strokeStyle = GOLD; G.stroke();
+    },
+    front() { rrp(-82, -356, 164, 40, 20, '#FFFFFF', 5); for (const x of [-60, -30, 30, 60]) ell(x, -336, 4, 7, OUT); ell(0, -332, 11, 11, GOLD, 0, 4); } },
+  fairyWings: { def: 'purple', box: [0, -300, 330], back(c, t) {
+    const k = 1 + 0.07 * S(t * 10);
+    G.save(); G.scale(k, 1);
+    for (const d of [-1, 1]) {
+      G.globalAlpha = 0.9; ell(d * 112, -352, 80, 52, tint(c, 0.45), d * -0.55, 5); ell(d * 96, -262, 52, 38, tint(c, 0.45), d * 0.5, 5);
+      ell(d * 112, -352, 48, 28, tint(c, 0.15), d * -0.55); ell(d * 96, -262, 28, 18, tint(c, 0.15), d * 0.5); G.globalAlpha = 1;
+    }
+    sparkleDots([[-150, -380, 7], [140, -360, 7], [-100, -250, 5], [110, -240, 5]], t);
+    G.restore();
+  } },
+  bowBack: { def: 'pink', box: [0, -210, 340], back(c) {
+    for (const d of [-1, 1]) { poly([d * 20, -240, d * 96, -104, d * 60, -112, d * 44, -96], c, 5); ell(d * 112, -262, 74, 42, c, d * 0.35, 6); ell(d * 112, -262, 40, 18, shade(c, 0.88), d * 0.35); }
+  } },
+  starCape: { def: 'blue', box: [0, -246, 320],
+    back(c) {
+      const f = () => { G.beginPath(); G.moveTo(-60, -332); G.quadraticCurveTo(-150, -262, -138, -150); G.quadraticCurveTo(0, -116, 138, -150); G.quadraticCurveTo(150, -262, 60, -332); G.closePath(); };
+      f(); fillStroke(c, 6); G.save(); f(); G.clip(); for (const [x, y] of [[-110, -200], [-80, -270], [90, -210], [110, -280], [-40, -160], [60, -160]]) { starPath(x, y, 12, 5); G.fillStyle = '#FFFFFF'; G.fill(); } G.restore();
+    },
+    front() { bowAt(0, -340, 0.6, GOLD); } },
+});
+/** One piece on its own, fitted in a box of size sz around (cx, cy), in colour key col. */
+function drawItem(id, cx, cy, sz, col, t = 0) {
+  const it = ITEMS[id], [bx, by, span] = it.box, k = sz / span, c = colHex(it.kind, col || it.def);
+  G.save(); G.translate(cx, cy); G.scale(k, k); G.translate(-bx, -by);
+  if (it.kind === 'hair') { it.back(c, t); ell(0, -440, 104, 98, SKINS[0], 0, 6); for (const d of [-1, 1]) { ell(d * 38, -420, 15, 19, '#3A2C4A'); ell(d * 38 + 5, -427, 6, 7, '#fff'); } FRONTS[it.front](c); hairShine(); if (it.extra) it.extra(); }
+  else if (it.kind === 'dress') { if (it.legs) it.legs(c, t); for (const d of [-1, 1]) sleeves(d, d * 50, -318, d * 84, -214, it, c); it.body(c, t); }
+  else if (it.kind === 'cape') { it.back(c, t); if (it.front) it.front(c, t); }
+  else it.draw(c, t);
+  G.restore();
+}
+
+// ---- The places -------------------------------------------------------------------------------
+/** A place inside R: the dressing room, or one of the parties. o.party: confetti or fireworks. */
+function drawPlace(key, R, t, o = {}) {
+  G.save(); rr(R.x, R.y, R.w, R.h, 28); G.clip();
+  const k = R.h / 560, gy = R.y + R.h - 86 * k, cx = R.x + R.w / 2;
+  if (key === 'room') {
+    G.fillStyle = gradV(R.y, gy, '#FFE6F1', '#F3DDF8'); G.fillRect(R.x, R.y, R.w, R.h);
+    for (let x = R.x; x < R.x + R.w; x += 64 * k) { G.fillStyle = 'rgba(255,255,255,0.4)'; G.fillRect(x, R.y, 24 * k, gy - R.y); }
+    for (let i = 0; i < 10; i++) { heartPath(R.x + ((i * 157) % R.w), R.y + 120 * k + ((i * 83) % (gy - R.y - 160 * k)), 16 * k); G.fillStyle = 'rgba(255,143,184,0.25)'; G.fill(); }
+    const mx = R.x + R.w * 0.85, my = R.y + R.h * 0.4;
+    ell(mx, my, 62 * k, 86 * k, GOLD, 0, 5 * k, GOLD_D);
+    G.beginPath(); G.ellipse(mx, my, 50 * k, 74 * k, 0, 0, Math.PI * 2); G.fillStyle = gradV(my - 74 * k, my + 74 * k, '#E6F6FF', '#B8DDF5'); G.fill();
+    line([mx - 24 * k, my - 30 * k, mx - 6 * k, my - 52 * k], 6 * k, 'rgba(255,255,255,0.8)'); line([mx - 26 * k, my - 6 * k, mx + 4 * k, my - 42 * k], 6 * k, 'rgba(255,255,255,0.8)');
+    G.fillStyle = '#F0D2B4'; G.fillRect(R.x, gy, R.w, R.h);
+    for (let x = R.x; x < R.x + R.w; x += 90 * k) line([x, gy, x - 40 * k, R.y + R.h], 3 * k, 'rgba(160,110,70,0.3)');
+    ell(cx - 10 * k, gy + 44 * k, 240 * k, 34 * k, '#C9A8F5', 0, 5 * k, '#9C7BD8'); ell(cx - 10 * k, gy + 44 * k, 190 * k, 22 * k, '#DCC6FA');
+    for (const s of [-1, 1]) { // curtains
+      const x0 = s < 0 ? R.x : R.x + R.w, n = -s;
+      G.beginPath(); G.moveTo(x0, R.y); G.lineTo(x0 + n * 110 * k, R.y); G.quadraticCurveTo(x0 + n * 30 * k, R.y + R.h * 0.35, x0 + n * 50 * k, R.y + R.h * 0.62); G.lineTo(x0, R.y + R.h * 0.66); G.closePath();
+      fillStroke('#FFA8C8', 4 * k); rr(x0 + (n > 0 ? 8 * k : -48 * k), R.y + R.h * 0.4, 40 * k, 14 * k, 7 * k); fillStroke(GOLD, 3 * k);
+    }
+    G.beginPath(); G.moveTo(R.x, R.y); G.lineTo(R.x + R.w, R.y); G.lineTo(R.x + R.w, R.y + 26 * k); scallops(R.x + R.w, R.x, R.y + 26 * k, 7, 40 * k); G.closePath(); fillStroke('#FF8FB8', 4 * k);
+    for (let i = 0; i <= 7; i++) ell(R.x + i * R.w / 7, R.y + 30 * k, 7 * k, 7 * k, GOLD, 0, 3 * k);
+  } else if (key === 'ball') {
+    G.fillStyle = gradV(R.y, gy, '#4B2C7A', '#8D5CC4'); G.fillRect(R.x, R.y, R.w, R.h);
+    for (const fx of [0.24, 0.76]) { // tall windows with stars
+      const wx = R.x + R.w * fx - 56 * k, wy = R.y + 90 * k, ww = 112 * k, wh = gy - wy - 40 * k;
+      G.beginPath(); G.moveTo(wx, wy + wh); G.lineTo(wx, wy + 56 * k); G.arc(wx + ww / 2, wy + 56 * k, ww / 2, Math.PI, 0); G.lineTo(wx + ww, wy + wh); G.closePath();
+      G.fillStyle = gradV(wy, wy + wh, '#24306E', '#5C7FD0'); G.fill(); G.lineWidth = 7 * k; G.strokeStyle = GOLD; G.stroke();
+      for (let i = 0; i < 5; i++) { G.globalAlpha = 0.5 + 0.5 * S(t * 3 + i * 1.7 + fx * 9); starPath(wx + ((i * 37) % 90 + 12) * k, wy + ((i * 61) % 150 + 50) * k, 7 * k, 3 * k); G.fillStyle = '#FFF3B0'; G.fill(); G.globalAlpha = 1; }
+      line([wx + ww / 2, wy, wx + ww / 2, wy + wh], 4 * k, GOLD);
+    }
+    for (const fx of [0.04, 0.5, 0.96]) { const px = R.x + R.w * fx; rr(px - 22 * k, R.y + 50 * k, 44 * k, gy - R.y - 50 * k, 6 * k); fillStroke('#F6E7C8', 4 * k, '#C9A35A'); rr(px - 30 * k, R.y + 44 * k, 60 * k, 18 * k, 5 * k); fillStroke(GOLD, 3 * k); }
+    for (let r = 0; r * 26 * k < R.h; r++) for (let c = -1; c * 60 * k < R.w + 60 * k; c++) { G.fillStyle = (r + c) % 2 ? '#F5E9FF' : '#DCC6F2'; G.fillRect(R.x + c * 60 * k + (r % 2) * 30 * k, gy + r * 26 * k, 60 * k, 26 * k); }
+    poly([cx - 70 * k, gy, cx + 70 * k, gy, cx + 150 * k, R.y + R.h, cx - 150 * k, R.y + R.h], '#E0485E', 4 * k, GOLD);
+    const sw = S(t * 1.5) * 0.04; G.save(); G.translate(cx, R.y); G.rotate(sw); // chandelier
+    line([0, 0, 0, 40 * k], 4 * k, GOLD_D); G.beginPath(); G.ellipse(0, 70 * k, 90 * k, 30 * k, 0, 0, Math.PI); G.lineWidth = 7 * k; G.strokeStyle = GOLD; G.stroke();
+    for (const x of [-80, -40, 0, 40, 80]) { const yy = 70 * k + Math.sqrt(Math.max(0, 1 - (x / 90) ** 2)) * 30 * k; rr(x * k - 6 * k, yy - 30 * k, 12 * k, 26 * k, 4 * k); fillStroke('#FFFFFF', 3 * k); G.globalAlpha = 0.35 + 0.2 * S(t * 9 + x); ell(x * k, yy - 40 * k, 20 * k, 20 * k, '#FFE36B'); G.globalAlpha = 1; ell(x * k, yy - 38 * k, 5 * k, 8 * k, '#FFB547'); }
+    for (const x of [-60, -20, 20, 60]) ell(x * k, 112 * k, 6 * k, 9 * k, '#E6F6FF', 0, 2 * k);
+    G.restore();
+    G.beginPath(); G.moveTo(R.x, R.y); G.lineTo(R.x + R.w, R.y); G.lineTo(R.x + R.w, R.y + 22 * k); scallops(R.x + R.w, R.x, R.y + 22 * k, 6, 38 * k); G.closePath(); fillStroke('#C0304A', 4 * k);
+  } else if (key === 'garden') {
+    G.fillStyle = gradV(R.y, gy, '#8FD3FF', '#EAF8FF'); G.fillRect(R.x, R.y, R.w, R.h);
+    G.globalAlpha = 0.35; ell(R.x + R.w * 0.85, R.y + 70 * k, 70 * k, 70 * k, '#FFF3A0'); G.globalAlpha = 1; ell(R.x + R.w * 0.85, R.y + 70 * k, 40 * k, 40 * k, '#FFE36B');
+    for (const [fx, fy] of [[0.25, 0.12], [0.6, 0.2]]) { const x = R.x + R.w * fx + S(t * 0.4 + fx * 9) * 20 * k, y = R.y + R.h * fy; ell(x, y, 60 * k, 22 * k, '#FFFFFF'); ell(x - 22 * k, y - 14 * k, 30 * k, 22 * k, '#FFFFFF'); ell(x + 18 * k, y - 18 * k, 34 * k, 24 * k, '#FFFFFF'); }
+    ell(R.x + R.w * 0.2, gy + 20 * k, 260 * k, 90 * k, '#A9E28F'); ell(R.x + R.w * 0.85, gy + 30 * k, 240 * k, 80 * k, '#9AD880');
+    const ax = cx - 10 * k, ar = 128 * k, at = gy - 250 * k; // the rose arch
+    for (const s of [-1, 1]) { rr(ax + s * ar - 12 * k, at, 24 * k, gy - at, 6 * k); fillStroke('#FFFFFF', 4 * k); }
+    G.beginPath(); G.arc(ax, at, ar, Math.PI, 0); G.lineWidth = 30 * k; G.strokeStyle = OUT; G.stroke(); G.lineWidth = 20 * k; G.strokeStyle = '#FFFFFF'; G.stroke();
+    for (let i = 0; i <= 10; i++) { const a = Math.PI + i * Math.PI / 10; ell(ax + Math.cos(a) * ar, at + Math.sin(a) * ar, 11 * k, 6 * k, '#5CB85C', a); ell(ax + Math.cos(a) * ar + 6 * k, at + Math.sin(a) * ar - 4 * k, 9 * k, 9 * k, ['#FF6F9F', '#FFB3CF', '#F0566A'][i % 3], 0, 2.5 * k); }
+    for (const [bx, s] of [[R.x + 40 * k, 1], [R.x + R.w - 40 * k, 1]]) { for (const [dx, dy, r] of [[-30, 0, 56], [30, -10, 60], [0, -50, 50]]) ell(bx + dx * k * s, gy - 30 * k + dy * k, r * k, r * k * 0.85, '#5CB85C', 0, 4 * k); for (let i = 0; i < 6; i++) ell(bx + (((i * 37) % 90) - 45) * k, gy - 30 * k - ((i * 29) % 70) * k, 8 * k, 8 * k, ['#FF6F9F', '#FFFFFF', '#F0566A'][i % 3], 0, 2 * k); }
+    G.fillStyle = '#8ED27A'; G.fillRect(R.x, gy, R.w, R.h);
+    for (let x = R.x; x < R.x + R.w; x += 80 * k) { G.fillStyle = 'rgba(255,255,255,0.15)'; G.fillRect(x, gy, 40 * k, R.h); }
+    ell(cx - 10 * k, gy + 46 * k, 170 * k, 26 * k, '#F1E3C8', 0, 4 * k, '#C9B48F');
+    for (let i = 0; i < 2; i++) { const bx = R.x + R.w * (0.3 + i * 0.4) + S(t * 0.8 + i * 3) * 60 * k, by = R.y + R.h * (0.3 + 0.1 * i) + S(t * 2.2 + i) * 18 * k, fl = Math.abs(S(t * 14 + i)); for (const d of [-1, 1]) ell(bx + d * 10 * k * fl, by, 10 * k * fl + 2, 13 * k, ['#FFB3CF', '#B79CF0'][i], 0, 2 * k); line([bx, by - 8 * k, bx, by + 8 * k], 3 * k, OUT); }
+  } else { // star: the night festival
+    G.fillStyle = gradV(R.y, gy, '#1C2257', '#5B3D92'); G.fillRect(R.x, R.y, R.w, R.h);
+    for (let i = 0; i < 26; i++) { G.globalAlpha = 0.4 + 0.6 * Math.abs(S(t * 2 + i * 1.3)); starPath(R.x + ((i * 131) % R.w), R.y + 40 * k + ((i * 71) % (R.h * 0.5)), (i % 3 ? 5 : 9) * k, (i % 3 ? 2 : 4) * k); G.fillStyle = '#FFF3B0'; G.fill(); }
+    G.globalAlpha = 1;
+    const mx = R.x + R.w * 0.8, my = R.y + 90 * k; G.beginPath(); G.arc(mx, my, 40 * k, 0, Math.PI * 2); G.arc(mx + 18 * k, my - 12 * k, 34 * k, 0, Math.PI * 2, true); G.fillStyle = '#FFE36B'; G.fill('evenodd');
+    for (const [x, w, h] of [[0.1, 70, 150], [0.2, 50, 210], [0.3, 90, 120], [0.72, 80, 140], [0.83, 50, 200], [0.93, 70, 130]]) { // the castle far away
+      G.fillStyle = '#3A2B6B'; G.fillRect(R.x + R.w * x - w * k / 2, gy - h * k, w * k, h * k); poly([R.x + R.w * x - w * k / 2 - 6 * k, gy - h * k, R.x + R.w * x, gy - h * k - 50 * k, R.x + R.w * x + w * k / 2 + 6 * k, gy - h * k], '#3A2B6B'); ell(R.x + R.w * x, gy - h * k + 30 * k, 7 * k, 10 * k, '#FFE36B'); }
+    G.beginPath(); G.moveTo(R.x, R.y + 50 * k); G.quadraticCurveTo(cx, R.y + 150 * k, R.x + R.w, R.y + 50 * k); G.lineWidth = 3 * k; G.strokeStyle = '#1A1A3A'; G.stroke();
+    for (let i = 1; i < 12; i++) { const q = i / 12, x = R.x + R.w * q, y = (1 - q) * (1 - q) * (R.y + 50 * k) + 2 * (1 - q) * q * (R.y + 150 * k) + q * q * (R.y + 50 * k) + 10 * k, col = ['#FFE36B', '#FF8FB8', '#7EC4F5', '#72D9B0'][i % 4]; G.globalAlpha = 0.3 + 0.3 * Math.abs(S(t * 3 + i)); ell(x, y, 16 * k, 16 * k, col); G.globalAlpha = 1; ell(x, y, 7 * k, 9 * k, col, 0, 2 * k); }
+    G.fillStyle = '#2F2660'; G.fillRect(R.x, gy, R.w, R.h);
+    ell(cx - 10 * k, gy + 46 * k, 200 * k, 28 * k, '#4A3C85');
+    if (o.party) for (let i = 0; i < 3; i++) { // fireworks
+      const q = (t * 0.6 + i / 3) % 1, fx = R.x + R.w * (0.2 + 0.3 * i), fy = R.y + R.h * (0.22 + 0.08 * (i % 2)), col = ['#FF8FB8', '#FFE36B', '#7EC4F5'][i];
+      G.globalAlpha = 1 - q; for (let j = 0; j < 12; j++) { const a = j * Math.PI / 6; ell(fx + Math.cos(a) * q * 90 * k, fy + Math.sin(a) * q * 90 * k + q * q * 20 * k, 5 * k, 5 * k, col); } G.globalAlpha = 1;
+    }
+  }
+  if (o.party && key !== 'star' && key !== 'room') for (let i = 0; i < 24; i++) { // confetti
+    const x = R.x + ((i * 97 + S(t * 2 + i) * 30 + 2000) % R.w), y = R.y + ((i * 53 + t * 140) % R.h);
+    G.save(); G.translate(x, y); G.rotate(t * 4 + i); G.fillStyle = ['#FF8FB8', '#FFE36B', '#7EC4F5', '#72D9B0', '#B48CF0'][i % 5]; G.fillRect(-6 * k, -3 * k, 12 * k, 6 * k); G.restore();
+  }
+  G.restore();
+}
+/** Friends cheering at the bottom corners of a party. */
+function drawGuests(R, t) {
+  const k = R.h / 560;
+  for (const [fx, kind, col] of [[0.1, 'bunny', '#FFFFFF'], [0.9, 'bear', '#C68A55'], [0.23, 'cat', '#FFC46B']]) {
+    G.save(); G.translate(R.x + R.w * fx, R.y + R.h + 4 * k - Math.abs(S(t * 8 + fx * 7)) * 12 * k); G.scale(k * 0.9, k * 0.9);
+    if (kind === 'bunny') { ell(-18, -110, 13, 38, col, -0.15, 5); ell(18, -110, 13, 38, col, 0.15, 5); }
+    if (kind === 'bear') { ell(-38, -80, 17, 17, col, 0, 5); ell(38, -80, 17, 17, col, 0, 5); }
+    if (kind === 'cat') { poly([-42, -60, -36, -112, -6, -80], col, 5); poly([42, -60, 36, -112, 6, -80], col, 5); }
+    ell(0, -46, 52, 46, col, 0, 5);
+    for (const d of [-1, 1]) { G.beginPath(); G.arc(d * 18, -50, 9, Math.PI * 1.15, Math.PI * 1.85); G.lineWidth = 5; G.strokeStyle = OUT; G.lineCap = 'round'; G.stroke(); ell(d * 32, -34, 10, 6, 'rgba(255,110,140,0.45)'); }
+    G.beginPath(); G.moveTo(-10, -32); G.quadraticCurveTo(0, -16, 10, -32); G.closePath(); fillStroke('#E8566E', 3);
+    for (const d of [-1, 1]) ell(d * 58, -96 + S(t * 12 + d) * 8, 13, 13, col, 0, 5);
+    G.restore();
+  }
+}
+/** The invitation: an envelope sealed with a heart in its colour, and the party's picture. */
+function drawInvite(cx, cy, s, ev, col) {
+  G.save(); G.translate(cx, cy); G.scale(s, s);
+  rr(-120, -78, 240, 156, 18); fillStroke('#FFF8EC', 6);
+  rr(-108, -66, 216, 132, 12); G.lineWidth = 3; G.strokeStyle = GOLD; G.stroke();
+  line([-118, -74, 0, 14, 118, -74], 5, '#E6CFA8');
+  heartPath(0, 10, 58); fillStroke(col, 5); ell(-10, -2, 6, 8, 'rgba(255,255,255,0.6)', -0.5);
+  G.beginPath(); G.arc(84, -44, 30, 0, Math.PI * 2); fillStroke('#FFFFFF', 4, GOLD_D); drawEventIcon(ev, 84, -44, 48);
+  G.restore();
+}
+function drawEventIcon(key, cx, cy, s) {
+  if (key === 'ball') { poly([cx - s * 0.36, cy + s * 0.22, cx - s * 0.36, cy - s * 0.2, cx - s * 0.18, cy, cx, cy - s * 0.3, cx + s * 0.18, cy, cx + s * 0.36, cy - s * 0.2, cx + s * 0.36, cy + s * 0.22], GOLD, s * 0.05); ell(cx, cy + s * 0.08, s * 0.06, s * 0.06, '#F0566A'); }
+  else if (key === 'garden') { rr(cx - s * 0.3, cy - s * 0.12, s * 0.48, s * 0.36, s * 0.12); fillStroke('#FFB3CF', s * 0.05); G.beginPath(); G.arc(cx + s * 0.2, cy + s * 0.04, s * 0.11, -1.2, 1.2); G.lineWidth = s * 0.06; G.strokeStyle = OUT; G.stroke(); for (const d of [-0.12, 0.04]) line([cx + d * s, cy - s * 0.2, cx + d * s + s * 0.04, cy - s * 0.34], s * 0.05, 'rgba(59,63,92,0.5)'); }
+  else { starPath(cx, cy, s * 0.38, s * 0.17); fillStroke('#FFE36B', s * 0.05, '#D9A21E'); }
+}
+function drawBackground() {
+  G.fillStyle = '#FFF0F6'; G.fillRect(0, 0, W, H);
+  for (let i = 0; i < 40; i++) {
+    const x = (i * 263) % W, y = (i * 157) % H;
+    if (i % 2) { heartPath(x, y, 22); G.fillStyle = 'rgba(255,143,184,0.16)'; G.fill(); }
+    else { starPath(x, y, 14, 6); G.fillStyle = 'rgba(255,203,69,0.22)'; G.fill(); }
+  }
+}
+/** A round sticker with a tiny tiara or crown; the colour changes with how many have been collected. */
+function drawSticker(x, y, r, k) {
+  starPath(x, y, r, r * 0.84, 0, 12); fillStroke(['#FF8FB8', '#B48CF0', '#7EC4F5', '#72D9B0', '#FFD95A'][k % 5], 4);
+  G.beginPath(); G.arc(x, y, r * 0.68, 0, Math.PI * 2); fillStroke('#FFFDF5', 3);
+  drawItem(k % 2 ? 'crown' : 'tiara', x, y + r * 0.02, r * 1.05, ['pink', 'blue', 'purple', 'red', 'mint'][k % 5]);
+}
+
+
+// ---- Buttons and icons --------------------------------------------------------------------
+function bigButton(R, col) {
+  const dark = shade(col);
+  rr(R.x, R.y + 8, R.w, R.h, Math.min(R.w, R.h) / 2.6); G.fillStyle = dark; G.fill();
+  rr(R.x, R.y, R.w, R.h, Math.min(R.w, R.h) / 2.6); G.fillStyle = col; G.fill();
+  G.lineWidth = 5; G.strokeStyle = dark; G.stroke();
+}
+function iconHouse(cx, cy, s) {
+  poly([cx - s * 0.5, cy - s * 0.02, cx, cy - s * 0.48, cx + s * 0.5, cy - s * 0.02], '#fff');
+  rr(cx - s * 0.34, cy - s * 0.08, s * 0.68, s * 0.5, 4); G.fillStyle = '#fff'; G.fill();
+  rr(cx - s * 0.1, cy + s * 0.12, s * 0.2, s * 0.3, 3); G.fillStyle = '#E89A2E'; G.fill();
+}
+function iconSpeaker(cx, cy, s, off) {
+  poly([cx - s * 0.42, cy - s * 0.14, cx - s * 0.2, cy - s * 0.14, cx + s * 0.06, cy - s * 0.38,
+        cx + s * 0.06, cy + s * 0.38, cx - s * 0.2, cy + s * 0.14, cx - s * 0.42, cy + s * 0.14], '#fff');
+  if (off) { line([cx + s * 0.18, cy - s * 0.18, cx + s * 0.44, cy + s * 0.18], 7, '#fff'); line([cx + s * 0.44, cy - s * 0.18, cx + s * 0.18, cy + s * 0.18], 7, '#fff'); }
+  else for (const k of [0.22, 0.38]) { G.beginPath(); G.arc(cx + s * 0.04, cy, s * k, -0.9, 0.9); G.lineWidth = 6; G.strokeStyle = '#fff'; G.lineCap = 'round'; G.stroke(); }
+}
+function iconPlay(cx, cy, s) { poly([cx - s * 0.3, cy - s * 0.4, cx + s * 0.42, cy, cx - s * 0.3, cy + s * 0.4], '#fff'); }
+function iconReplay(cx, cy, s) {
+  G.beginPath(); G.arc(cx, cy, s * 0.36, -Math.PI * 0.35, Math.PI * 1.35);
+  G.lineWidth = s * 0.16; G.strokeStyle = '#fff'; G.lineCap = 'round'; G.stroke();
+  const a = -Math.PI * 0.35, ex = cx + Math.cos(a) * s * 0.36, ey = cy + Math.sin(a) * s * 0.36;
+  poly([ex - s * 0.2, ey - s * 0.12, ex + s * 0.16, ey - s * 0.2, ex + s * 0.04, ey + s * 0.18], '#fff');
+}
+function iconStart(cx, cy, s) { // |◀◀ "back to the very start"
+  rr(cx - s * 0.46, cy - s * 0.36, s * 0.14, s * 0.72, s * 0.05); G.fillStyle = '#fff'; G.fill();
+  poly([cx - s * 0.3, cy, cx + s * 0.06, cy - s * 0.36, cx + s * 0.06, cy + s * 0.36], '#fff');
+  poly([cx + s * 0.04, cy, cx + s * 0.42, cy - s * 0.36, cx + s * 0.42, cy + s * 0.36], '#fff');
+}
+function iconBin(cx, cy, s) { // clear all cards
+  rr(cx - s * 0.3, cy - s * 0.2, s * 0.6, s * 0.62, s * 0.08); G.fillStyle = '#fff'; G.fill();
+  rr(cx - s * 0.4, cy - s * 0.34, s * 0.8, s * 0.12, s * 0.05); G.fill();
+  rr(cx - s * 0.1, cy - s * 0.44, s * 0.2, s * 0.1, s * 0.04); G.fill();
+  for (const d of [-0.13, 0, 0.13]) line([cx + d * s, cy - s * 0.08, cx + d * s, cy + s * 0.3], s * 0.05, '#8A93A8');
+}
+function iconCheck(cx, cy, s) { line([cx - s * 0.38, cy, cx - s * 0.1, cy + s * 0.3, cx + s * 0.42, cy - s * 0.32], s * 0.18, '#fff'); }
+function iconCross(cx, cy, s) { line([cx - s * 0.34, cy - s * 0.34, cx + s * 0.34, cy + s * 0.34], s * 0.18, '#fff'); line([cx + s * 0.34, cy - s * 0.34, cx - s * 0.34, cy + s * 0.34], s * 0.18, '#fff'); }
+function drawCorner() {
+  const h = homeBtn(), m = muteBtn();
+  bigButton(h, '#FFB547'); iconHouse(h.x + h.w / 2, h.y + h.h / 2 + 4, 60);
+  bigButton(m, '#7FC8F0'); iconSpeaker(m.x + m.w / 2, m.y + m.h / 2, 64, muted);
+}
+
+// ---- Sound: Web Audio chirps, voice clips, mute ------------------------------------------
+let audio = null, muted = false;
+function startAudio() {
+  if (!audio) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC && !window.GAME_AUDIO) return;
+    const ac = window.GAME_AUDIO || new AC(); // a check may inject one
+    const out = ac.createGain(); out.gain.value = muted ? 0 : tune.volume;
+    out.connect(ac.destination);
+    const voiceOut = ac.createGain(); voiceOut.gain.value = tune.voiceVolume; voiceOut.connect(out);
+    audio = { ac, out, voiceOut };
+    decodeVoices();
+  }
+  if (audio.ac.state === 'suspended' && audio.ac.resume) audio.ac.resume();
+}
+function setMuted(m) { if (window.Reward) Reward.setMuted(m);
+  muted = m; if (audio) { audio.out.gain.value = m ? 0 : tune.volume; audio.voiceOut.gain.value = tune.voiceVolume; }
+  if (m) stopVoice();
+}
+addEventListener('tune', () => setMuted(muted));
+function chirp(f1, f2, dur, type = 'sine', vol = 0.25, delay = 0) {
+  if (!audio || muted || !audio.ac.createOscillator) return;
+  const t = audio.ac.currentTime + delay, o = audio.ac.createOscillator(), g = audio.ac.createGain();
+  o.type = type; o.frequency.setValueAtTime(f1, t); o.frequency.exponentialRampToValueAtTime(f2, t + dur);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.015);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(audio.out); o.start(t); o.stop(t + dur + 0.02);
+}
+const SFX = {
+  tap() { chirp(660, 880, 0.06, 'sine', 0.15); },
+  wear() { [880, 1175, 1568].forEach((f, i) => chirp(f, f * 1.02, 0.09, 'triangle', 0.13, i * 0.05)); chirp(2093, 2349, 0.12, 'sine', 0.06, 0.15); },
+  off() { chirp(700, 420, 0.1, 'sine', 0.12); },
+  color() { chirp(520, 780, 0.08, 'sine', 0.14); chirp(780, 1040, 0.08, 'sine', 0.1, 0.06); },
+  giggle() { [900, 1100, 950, 1200].forEach((f, i) => chirp(f, f * 1.1, 0.06, 'triangle', 0.1, i * 0.07)); },
+  invite() { chirp(300, 600, 0.12, 'triangle', 0.1); [784, 988, 1175, 1568].forEach((f, i) => chirp(f, f, 0.14, 'sine', 0.12, 0.15 + i * 0.09)); },
+  march() { [523, 523, 659, 784, 659, 784, 1046].forEach((f, i) => chirp(f, f, 0.17, 'square', 0.06, i * 0.19)); },
+  twirl() { chirp(400, 1600, 0.5, 'sine', 0.1); [1318, 1568, 2093].forEach((f, i) => chirp(f, f, 0.1, 'triangle', 0.08, 0.3 + i * 0.08)); },
+  shutter() { chirp(2000, 800, 0.05, 'square', 0.1); chirp(1500, 600, 0.06, 'square', 0.08, 0.08); },
+  fanfare() { [523, 659, 784, 659, 784, 1046].forEach((f, i) => chirp(f, f * 1.01, 0.22, 'triangle', 0.2, i * 0.12)); },
+};
+
+
+// Voice: neural-voice mp3 clips packed in voice.js. A clip that is missing or will not decode
+// falls back to the browser's speech.
+const VOICE_DATA = window.VOICE || {}, VOICE_TEXT = window.VOICE_TEXT || {};
+const clips = {}; // key -> { buf, from, len } with the silence trimmed off both ends
+let voiceSources = [], voiceDecoding = false;
+const VOICE_FIRST = ['hello', 'princess', 'prince', 'ev_ball', 'invite', 'c_pink', 'howto', 'wow1', 'ready', 'enter', 'photo'];
+
+function b64ToBuf(s) { const bin = atob(s), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u.buffer; }
+function trimClip(buf) {
+  const d = buf.getChannelData(0), th = 0.012, pad = Math.round(buf.sampleRate * 0.03);
+  let a = 0, b = d.length - 1;
+  while (a < b && Math.abs(d[a]) < th) a++;
+  while (b > a && Math.abs(d[b]) < th) b--;
+  a = Math.max(0, a - pad); b = Math.min(d.length - 1, b + pad);
+  return { buf, from: a / buf.sampleRate, len: Math.max(0.05, (b - a) / buf.sampleRate) };
+}
+function decodeVoices() { // one clip at a time, the first lines first, so an old tablet never stalls
+  if (voiceDecoding || !audio || !audio.ac.decodeAudioData) return; voiceDecoding = true;
+  const keys = VOICE_FIRST.filter(k => VOICE_DATA[k]).concat(Object.keys(VOICE_DATA).filter(k => !VOICE_FIRST.includes(k)));
+  let i = 0;
+  const next = () => {
+    if (i >= keys.length) return;
+    const k = keys[i++];
+    let done = false;
+    const go = () => { if (!done) { done = true; next(); } };
+    const ok = b => { try { clips[k] = trimClip(b); } catch (e) { /* skip this clip */ } go(); };
+    try {
+      const p = audio.ac.decodeAudioData(b64ToBuf(VOICE_DATA[k]), ok, go);
+      if (p && p.catch) p.catch(go);
+    } catch (e) { go(); }
+  };
+  next();
+}
+let ttsVoice = null, ttsUnlocked = false;
+const canSpeak = 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window;
+function pickVoice() {
+  if (!canSpeak) return;
+  const re = LANG === 'en' ? /^en/i : /^ko/i;
+  const vs = speechSynthesis.getVoices().filter(v => re.test(v.lang));
+  ttsVoice = vs.find(v => /yuna|google|samsung|neural|samantha/i.test(v.name)) || vs[0] || null;
+}
+if (canSpeak) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
+function unlockTTS() { // iOS speaks only after a first utterance inside a tap
+  if (ttsUnlocked || !canSpeak) return; ttsUnlocked = true;
+  try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch (e) { /* clips still play */ }
+}
+function stopVoice() {
+  for (const s of voiceSources) { try { s.stop(); } catch (e) { /* already ended */ } }
+  voiceSources = [];
+  if (canSpeak) { try { speechSynthesis.cancel(); } catch (e) { /* none */ } }
+}
+/** Speaks the clips in order; returns about how long that takes, in seconds. */
+function speak(keys) {
+  keys = keys.filter(k => k && VOICE_TEXT[k] !== undefined);
+  const words = keys.map(k => VOICE_TEXT[k]).join(' ');
+  events.push({ type: 'say', keys: keys.join(','), text: words });
+  stopVoice();
+  const guess = 0.3 + words.length * (LANG === 'en' ? 0.065 : 0.11);
+  if (muted || !keys.length) return guess;
+  if (audio && keys.every(k => clips[k])) {
+    const t0 = audio.ac.currentTime + 0.03; let t = t0;
+    for (const k of keys) {
+      const c = clips[k], src = audio.ac.createBufferSource();
+      src.buffer = c.buf; src.connect(audio.voiceOut); src.start(t, c.from, c.len);
+      voiceSources.push(src); t += c.len + tune.voiceGap;
+    }
+    return t - t0;
+  }
+  if (canSpeak) {
+    try {
+      const u = new SpeechSynthesisUtterance(words);
+      u.lang = LANG === 'en' ? 'en-US' : 'ko-KR'; if (ttsVoice) u.voice = ttsVoice; u.rate = 0.9; u.pitch = 1.15;
+      speechSynthesis.speak(u);
+    } catch (e) { /* silent: the game still plays */ }
+  }
+  return guess;
+}
+
+// ---- Save: localStorage only, no account -------------------------------------------------
+function loadSave() {
+  const fresh = { stickers: 0 };
+  if (CHECKED) return fresh;
+  try { const s = JSON.parse(localStorage.getItem(SAVE_KEY)); if (s && typeof s.stickers === 'number') return Object.assign(fresh, s); } catch (e) { /* fresh */ }
+  return fresh;
+}
+function persist() { if (CHECKED) return; try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch (e) { /* private mode: play on */ } }
+/** Starts over from the very beginning: every sticker is cleared. */
+function resetProgress() {
+  save = { stickers: 0 };
+  if (window.Reward) Reward.reset(GAME_ID);
+  if (!CHECKED) { try { localStorage.removeItem(SAVE_KEY); } catch (e) { /* private mode */ } }
+  events.push({ type: 'reset' });
+}
+let save = loadSave();
+/** Stickers on the board now: a full board shows full until the next sticker starts a new one. */
+const onBoard = () => save.stickers === 0 ? 0 : ((save.stickers - 1) % tune.boardSize) + 1;
+
+
+// ---- Input: one finger (Pointer Events) for taps and drags, plus keys for checks ----------
+const down = new Set(), hit = new Set(), taps = [], ups = [];
+const ptr = { on: false, x: 0, y: 0, id: null }; // the finger that is down, in logical px
+const pressed = code => hit.has(code);
+addEventListener('keydown', e => {
+  startAudio();
+  if (!e.repeat) { down.add(e.code); hit.add(e.code); }
+  if (e.code === 'Space' || e.code.startsWith('Arrow') || e.code === 'Backspace') e.preventDefault();
+});
+addEventListener('keyup', e => down.delete(e.code));
+function toLogical(e) { const r = canvas.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width * W, y: (e.clientY - r.top) / r.height * H }; }
+canvas.addEventListener('pointerdown', e => {
+  e.preventDefault(); startAudio(); unlockTTS();
+  if (ptr.on) return; // one finger at a time
+  const p = toLogical(e); ptr.on = true; ptr.id = e.pointerId; ptr.x = p.x; ptr.y = p.y;
+  try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* old browser */ }
+  taps.push(p);
+});
+canvas.addEventListener('pointermove', e => { if (!ptr.on || e.pointerId !== ptr.id) return; const p = toLogical(e); ptr.x = p.x; ptr.y = p.y; });
+function endPointer(e) { if (!ptr.on || e.pointerId !== ptr.id) return; const p = toLogical(e); ptr.x = p.x; ptr.y = p.y; ptr.on = false; ups.push(p); }
+canvas.addEventListener('pointerup', endPointer);
+canvas.addEventListener('pointercancel', endPointer);
+addEventListener('blur', () => down.clear());
+for (const ev of ['gesturestart', 'dblclick', 'contextmenu', 'selectstart']) document.addEventListener(ev, e => e.preventDefault());
+document.addEventListener('touchmove', e => e.preventDefault(), { passive: false });
+
+
+function cornerTap(t) { // true when a corner button took the tap
+  if (inside(t, muteBtn())) { setMuted(!muted); SFX.tap(); return true; }
+  if (inside(t, homeBtn())) { goHome(); return true; }
+  return false;
+}
+function goHome() {
+  stopVoice(); SFX.tap();
+  if (scene === 'title') { events.push({ type: 'hub' }); if (!CHECKED) location.href = HUB_URL; }
+  else toTitle();
+}
+
+// ---- Dressing up -------------------------------------------------------------------------
+let scene, state;
+const WHO = ['princess', 'prince'];
+const KINDS = window.KINDS, WARDROBE = window.WARDROBE;
+/** What a child wears at the start: their hair, and a tiara or a crown. */
+const startWorn = who => ({ hair: { id: who === 'prince' ? 'short' : 'long', col: 'brown' }, crown: { id: who === 'prince' ? 'crown' : 'tiara', col: who === 'prince' ? 'red' : 'pink' } });
+const startCols = who => (who === 'prince'
+  ? { dress: 'blue', hair: 'brown', crown: 'red', shoes: 'red', hand: 'purple', cape: 'red' }
+  : { dress: 'pink', hair: 'brown', crown: 'pink', shoes: 'pink', hand: 'yellow', cape: 'purple' });
+function reset() {
+  seed = Number(params.get('seed')) || CONFIG.seed;
+  const kid = { who: 'princess', skin: 0 };
+  state = {
+    t: 0, phase: 'invite', phaseT: 0, inviteT: 0, ei: 0, kid, worn: startWorn(kid.who), cols: startCols(kid.who), kind: 'dress',
+    changes: 0, saidReady: false, saidHowto: false, idle: 0, hop: 0, grab: null, photos: [], particles: [], invites: [], match: false, twirled: false, nextBurst: 0,
+    confirm: false, sticker: null, rewardFull: false, saidAgain: false, waitUntil: 0, flash: 0,
+  };
+}
+const ev = () => EVENTS[state.ei];
+const inviteCol = () => state.invites[state.ei] || 'pink';
+const copyWorn = w => JSON.parse(JSON.stringify(w));
+function pickInvites() { const pool = DRESS_COLORS.filter(c => c.key !== 'white').map(c => c.key); return EVENTS.map(() => pool.splice(Math.floor(rng() * pool.length), 1)[0]); }
+function setPhase(p) { state.phase = p; state.phaseT = 0; events.push({ type: 'phase', phase: p, party: ev() }); }
+function toPick() { scene = 'pick'; state.t = 0; speak(['hello']); }
+function chooseKid(who) {
+  SFX.tap(); state.kid.who = who; state.worn = startWorn(who); state.cols = startCols(who);
+  scene = 'play'; state.t = 0; state.invites = pickInvites(); state.photos = []; state.saidHowto = false;
+  events.push({ type: 'kid', who, skin: state.kid.skin });
+  setEvent(0, [who]);
+}
+function setEvent(i, lead = []) {
+  state.ei = i; state.changes = 0; state.saidReady = false; state.idle = 0; state.kind = 'dress'; state.inviteT = 0; state.match = false; state.twirled = false;
+  setPhase('invite'); SFX.invite();
+  state.waitUntil = speak(lead.concat(['ev_' + ev(), 'invite', 'c_' + inviteCol()]));
+}
+const dressing = () => state.phase === 'dress';
+function chooseKind(k) { if (!dressing() || state.kind === k) return; state.kind = k; SFX.tap(); speak(['k_' + k]); events.push({ type: 'tab', kind: k }); }
+/** Counts a change; returns the praise to say: now and then a "wow", and once "press the star". */
+function praise(wow) {
+  state.changes += 1; const keys = [];
+  if (wow && state.changes % tune.wowEvery === 0) keys.push('wow' + (1 + Math.floor(rng() * 3)));
+  if (!state.saidReady && state.changes >= tune.readyAfter) { state.saidReady = true; keys.push('ready'); }
+  return keys;
+}
+function kidSpot(kind) { const b = kidAt(stageRect()), o = { dress: [0, -240], hair: [0, -500], crown: [0, -570], shoes: [0, -20], hand: [100, -230], cape: [0, -280] }[kind]; return [b.x + o[0] * b.s, b.y + o[1] * b.s]; }
+/** Puts a piece on (or, tapped again, takes it off; hair stays). viaDrag: dropped on the child, never takes off. */
+function wear(id, viaDrag) {
+  if (!dressing()) return;
+  const k = ITEMS[id].kind, w = state.worn[k];
+  if (w && w.id === id) { if (!viaDrag && k !== 'hair') { delete state.worn[k]; SFX.off(); events.push({ type: 'off', item: id }); } return; }
+  state.worn[k] = { id, col: state.cols[k] }; state.hop = 0.001; SFX.wear();
+  const [x, y] = kidSpot(k); burst(x, y, [colHex(k, state.cols[k]), '#FFFFFF', '#FFE36B'], 14);
+  events.push({ type: 'wear', item: id, color: state.cols[k] });
+  const keys = praise(true); if (keys.length) speak(keys);
+}
+/** Paints the chosen kind in palette colour i: the cards, and the piece worn. */
+function setColor(i) {
+  if (!dressing()) return;
+  const c = paletteOf(state.kind)[i]; if (!c) return;
+  state.cols[state.kind] = c.key; const w = state.worn[state.kind]; let keys = [];
+  if (w && w.col !== c.key) { w.col = c.key; const [x, y] = kidSpot(state.kind); burst(x, y, [c.col, '#FFFFFF'], 12); keys = praise(false); }
+  SFX.color(); speak(['c_' + c.key].concat(keys)); events.push({ type: 'color', kind: state.kind, color: c.key });
+}
+const matchInvite = () => ['dress', 'cape'].some(k => state.worn[k] && state.worn[k].col === inviteCol());
+function goParty() {
+  if (!dressing()) return;
+  state.match = matchInvite(); setPhase('show'); SFX.march(); speak(['enter']);
+  events.push({ type: 'party', party: ev(), match: state.match, worn: copyWorn(state.worn) });
+}
+/** Checks: a whole outfit for this party, as taps on the tabs, cards and paints would choose it. */
+function quickDress() {
+  const prince = state.kid.who === 'prince', i = state.ei;
+  const set = [['dress', prince ? ['princeSuit', 'royalTunic', 'princeSuit'][i] : ['ballGown', 'layerGown', 'puffDress'][i]], ['crown', prince ? 'crown' : 'tiara'], ['shoes', prince ? 'boots' : 'sparkle'], ['hand', prince ? 'scepter' : 'wand']];
+  for (const [k, id] of set) { chooseKind(k); wear(id, true); }
+  chooseKind('dress'); setColor(DRESS_COLORS.findIndex(c => c.key === inviteCol()));
+}
+function burst(x, y, cols, n = 20) {
+  for (let i = 0; i < n; i++) {
+    const a = rng() * Math.PI * 2, v = 160 + rng() * 300;
+    state.particles.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 200, life: 0.6 + rng() * 0.6, col: cols[i % cols.length], star: i % 2 === 0, r: 6 + rng() * 7 });
+  }
+}
+function moveParticles(dt) {
+  for (const p of state.particles) { p.life -= dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 800 * dt; }
+  state.particles = state.particles.filter(p => p.life > 0);
+}
+function drawParticles() {
+  for (const p of state.particles) {
+    G.globalAlpha = clamp(p.life, 0, 1);
+    if (p.star) { starPath(p.x, p.y, p.r * 1.4, p.r * 0.6, p.life * 4); fillStroke(p.col, 2); }
+    else { heartPath(p.x, p.y, p.r * 1.4); fillStroke(p.col, 2); }
+  }
+  G.globalAlpha = 1;
+}
+function finishRound() {
+  save.stickers += 1; persist();
+  state.rewardFull = !!(window.Reward && Reward.earn(GAME_ID, { board: tune.boardSize, total: save.stickers }).full);
+  scene = 'results'; state.t = 0; state.sticker = { k: save.stickers - 1, t: 0 }; state.saidAgain = false;
+  SFX.fanfare(); burst(W / 2, 120, ['#FFD95A', '#FF8FB8', '#7EC4F5'], 30);
+  state.waitUntil = speak(['done']) + 0.5;
+  events.push({ type: 'results', stickers: save.stickers, full: state.rewardFull });
+}
+function toTitle() { scene = 'title'; state.confirm = false; state.t = 0; speak(['title']); }
+function toDress() { if (state.phase === 'invite') setPhase('dress'); }
+
+function updatePlay(dt) {
+  state.t += dt; state.phaseT += dt; state.inviteT += dt;
+  const P = state.phase;
+  for (const t of taps) {
+    state.idle = 0;
+    if (cornerTap(t)) { state.grab = null; continue; }
+    if (P === 'invite') { if (state.phaseT > 1.2 && (inside(t, stageRect()) || inside(t, panelRect()))) toDress(); continue; }
+    if (!dressing()) continue;
+    if (inside(t, inviteBtn())) { SFX.tap(); speak(['ev_' + ev(), 'invite', 'c_' + inviteCol()]); continue; }
+    if (inside(t, doneBtn())) { goParty(); continue; }
+    const ti = KINDS.findIndex((_, i) => inside(t, tabRect(i)));
+    if (ti >= 0) { chooseKind(KINDS[ti]); continue; }
+    const si = paletteOf(state.kind).findIndex((_, i) => inside(t, swatchRect(i)));
+    if (si >= 0) { setColor(si); continue; }
+    const ci = WARDROBE[state.kind].findIndex((_, i) => inside(t, cardRect(i)));
+    if (ci >= 0) { state.grab = { id: WARDROBE[state.kind][ci], sx: t.x, sy: t.y, moved: false }; continue; }
+    if (inside(t, stageRect())) { state.hop = 0.001; SFX.giggle(); }
+  }
+  const gr = state.grab;
+  if (gr && !gr.moved && ptr.on && Math.hypot(ptr.x - gr.sx, ptr.y - gr.sy) > tune.tapMove) gr.moved = true;
+  for (const u of ups) {
+    const g2 = state.grab; state.grab = null;
+    if (!g2 || !dressing()) continue;
+    if (!g2.moved) wear(g2.id, false);
+    else if (inside(u, stageRect())) wear(g2.id, true);
+    else SFX.off();
+  }
+  ups.length = 0;
+  if (dressing()) {
+    for (let n = 1; n <= KINDS.length; n++) if (pressed('Digit' + n)) chooseKind(KINDS[n - 1]);
+    ['KeyQ', 'KeyW', 'KeyE', 'KeyR', 'KeyT', 'KeyY'].forEach((c, i) => { if (pressed(c) && WARDROBE[state.kind][i]) wear(WARDROBE[state.kind][i], false); });
+    if (pressed('KeyF')) { const pal = paletteOf(state.kind); setColor((pal.findIndex(c => c.key === state.cols[state.kind]) + 1) % pal.length); }
+    if (pressed('KeyA')) quickDress();
+    if (pressed('KeyG')) goParty();
+  } else if (P === 'invite' && pressed('Enter')) toDress();
+  if (state.hop) { state.hop += dt / 0.35; if (state.hop >= 1) state.hop = 0; }
+  if (P === 'invite') { if (state.phaseT >= Math.max(tune.inviteTime, state.waitUntil + 0.3)) toDress(); }
+  else if (P === 'dress') {
+    if (state.ei === 0 && !state.saidHowto && state.inviteT >= state.waitUntil + 0.3) { state.saidHowto = true; speak(['howto']); }
+    state.idle += dt;
+    if (state.idle >= tune.idleHint) { state.idle = 0; speak([state.changes >= tune.readyAfter ? 'ready' : 'howto']); events.push({ type: 'idleHint' }); }
+  } else if (P === 'show') {
+    const b = kidAt(stageRect());
+    if (!state.twirled && state.phaseT >= tune.walkTime) { state.twirled = true; SFX.twirl(); speak([state.match ? 'match' : 'wow' + (1 + Math.floor(rng() * 3))]); state.nextBurst = 0; }
+    if (state.twirled) { state.nextBurst -= dt; if (state.nextBurst <= 0) { state.nextBurst = 0.45; const side = rng() < 0.5 ? -1 : 1; burst(b.x + side * (190 + rng() * 60) * b.s, b.y - (200 + rng() * 380) * b.s, state.match ? ['#FF6FA8', '#FFFFFF', colHex('dress', inviteCol())] : ['#FFE36B', '#FFFFFF', '#FF8FB8'], 12); } }
+    if (state.phaseT >= tune.walkTime + tune.twirlTime) {
+      setPhase('photo'); state.flash = 1; SFX.shutter(); speak(['photo']);
+      state.photos.push({ ev: ev(), kid: Object.assign({}, state.kid), worn: copyWorn(state.worn), match: state.match });
+    }
+  } else if (P === 'photo') {
+    state.flash = Math.max(0, state.flash - dt * 2.5);
+    if (state.phaseT >= tune.photoTime) { if (state.ei + 1 >= EVENTS.length) finishRound(); else setEvent(state.ei + 1); }
+  }
+  moveParticles(dt);
+}
+
+function drawPolaroid(x, y, w, ph, t, tilt = 0) {
+  const h = w * 1.16;
+  G.save(); G.translate(x + w / 2, y + h / 2); G.rotate(tilt); G.translate(-w / 2, -h / 2);
+  rr(4, 6, w, h, 10); G.fillStyle = 'rgba(0,0,0,0.15)'; G.fill();
+  rr(0, 0, w, h, 10); fillStroke('#FFFFFF', 4);
+  const R = { x: w * 0.07, y: w * 0.07, w: w * 0.86, h: w * 0.86 };
+  drawPlace(ph.ev, R, t, { party: true });
+  G.save(); rr(R.x, R.y, R.w, R.h, 28); G.clip(); const b = kidAt(R); drawKid(b.x + 10 * b.s, b.y, b.s * 1.1, ph.kid, ph.worn, { t, happy: true }); G.restore();
+  drawEventIcon(ph.ev, w / 2, h - (h - R.y - R.h) / 2, (h - R.h - R.y) * 0.9);
+  if (ph.match) { heartPath(w - 14, 16, 46); fillStroke('#FF6FA8', 4); }
+  G.restore();
+}
+function drawWardrobe(t) {
+  const P = panelRect(); rr(P.x, P.y, P.w, P.h, 30); fillStroke('rgba(255,255,255,0.8)', 4, '#F1C4D8');
+  const TAB = { dress: ['ballGown', 'pink'], hair: ['twin', 'gold'], crown: ['tiara', 'pink'], shoes: ['sparkle', 'pink'], hand: ['wand', 'yellow'], cape: ['fairyWings', 'purple'] };
+  KINDS.forEach((k, i) => { const T = tabRect(i), sel = state.kind === k; bigButton(sel ? T : Object.assign({}, T, { y: T.y + 4 }), sel ? '#FFE3EF' : '#FFFFFF'); drawItem(TAB[k][0], T.x + T.w / 2, T.y + T.h / 2 + (sel ? 0 : 4), 70, TAB[k][1], t); });
+  const sel = tabRect(KINDS.indexOf(state.kind)); poly([sel.x + sel.w / 2 - 16, sel.y + sel.h + 10, sel.x + sel.w / 2 + 16, sel.y + sel.h + 10, sel.x + sel.w / 2, sel.y + sel.h + 24], '#FF6FA8');
+  WARDROBE[state.kind].forEach((id, i) => {
+    const C = cardRect(i), on = state.worn[state.kind] && state.worn[state.kind].id === id;
+    bigButton(C, on ? '#FFE3EF' : '#FFFFFF');
+    if (!(state.grab && state.grab.moved && state.grab.id === id)) { G.save(); rr(C.x + 4, C.y + 4, C.w - 8, C.h - 8, 22); G.clip(); drawItem(id, C.x + C.w / 2, C.y + C.h / 2, Math.min(C.w, C.h) - 18, state.cols[state.kind], t); G.restore(); }
+    if (on) { heartPath(C.x + C.w - 22, C.y + 26, 34); fillStroke('#FF6FA8', 4); }
+  });
+  paletteOf(state.kind).forEach((c, i) => {
+    const R = swatchRect(i), x = R.x + R.w / 2, y = R.y + R.h / 2, on = state.cols[state.kind] === c.key;
+    if (on) { G.beginPath(); G.arc(x, y, 34, 0, Math.PI * 2); G.lineWidth = 6; G.strokeStyle = '#FF6FA8'; G.stroke(); }
+    ell(x, y + 3, on ? 28 : 25, on ? 28 : 25, shade(c.col, 0.85)); ell(x, y, on ? 28 : 25, on ? 28 : 25, c.col, 0, 4); ell(x - 9, y - 9, 7, 6, 'rgba(255,255,255,0.7)');
+  });
+}
+function drawPlay() {
+  G.drawImage(bg, 0, 0, W, H);
+  const R = stageRect(), t = state.t, P = state.phase, party = P === 'show' || P === 'photo';
+  rr(R.x - 8, R.y - 8, R.w + 16, R.h + 16, 34); fillStroke(GOLD, 6, GOLD_D);
+  G.save(); rr(R.x, R.y, R.w, R.h, 28); G.clip();
+  drawPlace(party ? ev() : 'room', R, t, { party: (P === 'show' && state.twirled) || P === 'photo' });
+  if (party) drawGuests(R, t);
+  const b = kidAt(R), o = { t, hop: state.hop };
+  let kx = b.x;
+  if (P === 'show') {
+    const k = clamp(state.phaseT / tune.walkTime, 0, 1); kx = b.x - (1 - ease(k)) * R.w * 0.62; o.bounce = k < 1;
+    if (k >= 1) { const q = (state.phaseT - tune.walkTime) / tune.twirlTime; o.twirl = q < 0.45 ? Math.cos(q / 0.45 * Math.PI * 4) : 1; o.happy = true; o.wave = q >= 0.45; }
+  }
+  if (P === 'photo') o.happy = true;
+  drawKid(kx, b.y, b.s, state.kid, state.worn, o);
+  if (P === 'invite') {
+    G.fillStyle = 'rgba(70,30,90,0.35)'; G.fillRect(R.x, R.y, R.w, R.h);
+    const k = ease(clamp(state.phaseT / 0.5, 0, 1)); drawInvite(R.x + R.w / 2, R.y + R.h * 0.42 + S(t * 3) * 6, 1.7 * k + 0.01, ev(), colHex('dress', inviteCol()));
+  }
+  if (state.flash) { G.globalAlpha = state.flash; G.fillStyle = '#FFFFFF'; G.fillRect(R.x, R.y, R.w, R.h); G.globalAlpha = 1; }
+  G.restore();
+  if (P === 'dress') {
+    const ib = inviteBtn(); bigButton(ib, '#FFFFFF'); drawInvite(ib.x + ib.w / 2, ib.y + ib.h / 2, 0.46, ev(), colHex('dress', inviteCol()));
+    const db = doneBtn(), ready = state.changes >= tune.readyAfter;
+    if (ready) { G.beginPath(); G.arc(db.x + db.w / 2, db.y + db.h / 2, db.w * 0.62 + S(t * 6) * 6, 0, Math.PI * 2); G.fillStyle = 'rgba(255,214,60,0.45)'; G.fill(); }
+    bigButton(db, ready ? '#FFD95A' : '#FFE9A8'); starPath(db.x + db.w / 2, db.y + db.h / 2, 48, 21, ready ? S(t * 3) * 0.15 : 0); fillStroke('#FFFFFF', 6, GOLD_D);
+  }
+  EVENTS.forEach((e, i) => { // the parties: done ones hold their photo
+    const x = W / 2 - 100 + i * 100, y = 72, done = i < state.photos.length, cur = i === state.ei && !done;
+    if (done) drawPolaroid(x - 34, y - 40, 68, state.photos[i], t, i % 2 ? 0.08 : -0.08);
+    else { G.beginPath(); G.arc(x, y, cur ? 40 : 30, 0, Math.PI * 2); fillStroke(cur ? '#FFFFFF' : 'rgba(255,255,255,0.6)', 4, cur ? GOLD_D : 'rgba(59,63,92,0.3)'); G.globalAlpha = cur ? 1 : 0.5; drawEventIcon(e, x, y, cur ? 62 : 46); G.globalAlpha = 1; }
+  });
+  if (!dressing()) G.globalAlpha = 0.55;
+  drawWardrobe(t);
+  G.globalAlpha = 1;
+  if (state.grab && state.grab.moved && ptr.on) { G.globalAlpha = 0.9; drawItem(state.grab.id, ptr.x, ptr.y - 40, 160, state.cols[state.kind], t); G.globalAlpha = 1; }
+  drawParticles();
+  drawCorner();
+}
+
+// ---- Title, choosing the child, results, start over -------------------------------------------
+const startBtn = () => ({ x: 948 - 150, y: Math.max(400, H * 0.56), w: 300, h: 150 });
+const confirmBtn = i => ({ x: W / 2 - 230 + i * 260, y: H / 2 + 20, w: 200, h: 140 });
+const resultBtn = i => ({ x: W / 2 - 230 + i * 260, y: H - 162, w: 200, h: 136 });
+const TITLE_KIDS = [
+  [{ who: 'princess', skin: 0 }, { hair: { id: 'long', col: 'gold' }, crown: { id: 'tiara', col: 'pink' }, dress: { id: 'ballGown', col: 'pink' }, shoes: { id: 'sparkle', col: 'pink' }, hand: { id: 'wand', col: 'yellow' }, cape: { id: 'fairyWings', col: 'purple' } }],
+  [{ who: 'prince', skin: 1 }, { hair: { id: 'short', col: 'black' }, crown: { id: 'crown', col: 'red' }, dress: { id: 'princeSuit', col: 'blue' }, shoes: { id: 'boots', col: 'red' }, hand: { id: 'scepter', col: 'purple' }, cape: { id: 'royalCape', col: 'red' } }],
+];
+function updateTitle(dt) {
+  state.t += dt;
+  for (const t of taps) {
+    if (state.confirm) {
+      if (inside(t, confirmBtn(0))) { state.confirm = false; resetProgress(); SFX.fanfare(); speak(['resetDone']); }
+      else if (inside(t, confirmBtn(1))) { state.confirm = false; SFX.tap(); stopVoice(); }
+      continue;
+    }
+    if (cornerTap(t)) continue;
+    if (inside(t, resetBtn())) { SFX.tap(); state.confirm = true; speak(['resetAsk']); continue; }
+    if (inside(t, startBtn())) { SFX.tap(); toPick(); return; }
+  }
+  ups.length = 0;
+  if (!state.confirm && (pressed('Enter') || pressed('Space'))) toPick();
+}
+function drawTitle() {
+  G.drawImage(bg, 0, 0, W, H);
+  const t = state.t, R = { x: 60, y: 150, w: 540, h: H - 180 };
+  rr(R.x - 8, R.y - 8, R.w + 16, R.h + 16, 34); fillStroke(GOLD, 6, GOLD_D);
+  drawPlace('ball', R, t, { party: true });
+  G.save(); rr(R.x, R.y, R.w, R.h, 28); G.clip();
+  const b = kidAt(R);
+  TITLE_KIDS.forEach(([kid, worn], i) => drawKid(R.x + R.w * (i ? 0.7 : 0.3), b.y, b.s * 0.86, kid, worn, { t: t + i, bounce: true, happy: true, wave: i === 0 }));
+  G.restore();
+  const lines = LANG === 'en' ? ['Royal', 'Dress-Up'] : ['공주님 왕자님', '옷 입히기'], size = LANG === 'en' ? 88 : 78, cols = ['#FF6FA8', '#B48CF0', '#7EC4F5', '#F7994A', '#5CC45A', '#E8B800', '#F0566A'];
+  let ci = 0;
+  lines.forEach((ln, r) => {
+    G.font = `bold ${size}px ${FONT}`;
+    const chars = [...ln], widths = chars.map(c => G.measureText(c).width), total = widths.reduce((a, c) => a + c, 0);
+    let x = 948 - total / 2; const y = Math.max(196, H * 0.23) + r * (size + 18);
+    chars.forEach((c, i) => { if (c !== ' ') text(c, x + widths[i] / 2, y + S(t * 3 + ci * 0.6) * 5, size, cols[ci++ % cols.length], 'center', '#FFFFFF'); x += widths[i]; });
+  });
+  const sb = startBtn(); bigButton(sb, '#FF8FB8'); iconPlay(sb.x + sb.w / 2, sb.y + sb.h / 2, 96);
+  const n = tune.boardSize, have = onBoard(), stx = sb.x + sb.w / 2 - (n - 1) * 22; // this sticker board so far
+  for (let i = 0; i < n; i++) { if (i < have) drawSticker(stx + i * 44, sb.y - 34, 19, save.stickers - have + i); else { G.beginPath(); G.arc(stx + i * 44, sb.y - 34, 15, 0, Math.PI * 2); fillStroke('rgba(255,255,255,0.8)', 3, 'rgba(59,63,92,0.25)'); } }
+  EVENTS.forEach((e, i) => drawEventIcon(e, sb.x + sb.w / 2 + (i - 1) * 100, Math.min(H - 50, sb.y + sb.h + 64), 66));
+  drawCorner();
+  const rb = resetBtn(); bigButton(rb, '#B39DDB'); iconStart(rb.x + rb.w / 2, rb.y + rb.h / 2, 64);
+  if (state.confirm) drawConfirm();
+}
+function drawConfirm() { // start over? the stickers that would go, then a big check and a big cross
+  G.fillStyle = 'rgba(30,35,60,0.55)'; G.fillRect(0, 0, W, H);
+  rr(W / 2 - 330, H / 2 - 230, 660, 430, 40); fillStroke('#FFFDF5', 6);
+  const n = Math.min(save.stickers, 5);
+  for (let i = 0; i < n; i++) drawSticker(W / 2 - (n - 1) * 45 + i * 90, H / 2 - 120, 38, i);
+  if (!n) { const R = { x: W / 2 - 52, y: H / 2 - 172, w: 104, h: 104 }; bigButton(R, '#B39DDB'); iconStart(W / 2, H / 2 - 120, 64); }
+  const Y = confirmBtn(0), N = confirmBtn(1);
+  bigButton(Y, '#4DB84A'); iconCheck(Y.x + Y.w / 2, Y.y + Y.h / 2, 80);
+  bigButton(N, '#E8413B'); iconCross(N.x + N.w / 2, N.y + N.h / 2, 70);
+}
+function updatePick(dt) {
+  state.t += dt;
+  for (const t of taps) {
+    if (cornerTap(t)) continue;
+    const si = SKINS.findIndex((_, i) => inside(t, skinBtn(i)));
+    if (si >= 0) { state.kid.skin = si; SFX.color(); state.hopPick = 0.001; events.push({ type: 'skin', skin: si }); continue; }
+    const ci = WHO.findIndex((_, i) => inside(t, pickCard(i)));
+    if (ci >= 0) { chooseKid(WHO[ci]); return; }
+  }
+  ups.length = 0;
+  if (pressed('Digit1') || pressed('Enter')) { chooseKid('princess'); return; }
+  if (pressed('Digit2')) { chooseKid('prince'); return; }
+  if (state.hopPick) { state.hopPick += dt / 0.35; if (state.hopPick >= 1) state.hopPick = 0; }
+}
+function drawPick() {
+  G.drawImage(bg, 0, 0, W, H);
+  const t = state.t;
+  WHO.forEach((who, i) => {
+    const C = pickCard(i), edge = i ? '#7EC4F5' : '#FF8FB8';
+    rr(C.x + 6, C.y + 10, C.w, C.h, 34); G.fillStyle = 'rgba(80,40,100,0.15)'; G.fill();
+    rr(C.x - 8, C.y - 8, C.w + 16, C.h + 16, 38); fillStroke(edge, 6, shade(edge, 0.8));
+    const R = { x: C.x + 6, y: C.y + 6, w: C.w - 12, h: C.h - 12 };
+    drawPlace('room', R, t);
+    G.save(); rr(R.x, R.y, R.w, R.h, 28); G.clip(); const b = kidAt(R); drawKid(b.x + 18 * b.s, b.y, b.s, { who, skin: state.kid.skin }, startWorn(who), { t: t + i * 1.3, hop: state.hopPick, happy: (t + i) % 4 < 1 }); G.restore();
+  });
+  SKINS.forEach((col, i) => {
+    const R = skinBtn(i), x = R.x + R.w / 2, y = R.y + R.h / 2, on = state.kid.skin === i;
+    if (on) { G.beginPath(); G.arc(x, y, 50, 0, Math.PI * 2); G.fillStyle = 'rgba(255,111,168,0.3)'; G.fill(); }
+    ell(x, y, 40, 40, col, 0, on ? 7 : 5, on ? '#FF6FA8' : OUT);
+    for (const d of [-1, 1]) ell(x + d * 13, y - 4, 4, 5, '#3A2C4A');
+    G.beginPath(); G.arc(x, y + 6, 9, 0.3, Math.PI - 0.3); G.lineWidth = 3; G.strokeStyle = OUT; G.stroke();
+  });
+  drawCorner();
+}
+function updateResults(dt) {
+  state.t += dt; if (state.sticker) state.sticker.t += dt;
+  moveParticles(dt);
+  if (state.t >= state.waitUntil && !state.saidAgain) { state.saidAgain = true; if (!state.rewardFull) speak(['again']); }
+  for (const t of taps) {
+    if (cornerTap(t)) continue;
+    if (inside(t, resultBtn(0))) { SFX.tap(); toPick(); return; }
+    if (inside(t, resultBtn(1))) { goHome(); return; }
+  }
+  ups.length = 0;
+  if (pressed('Enter')) toPick();
+}
+function drawResults() {
+  G.drawImage(bg, 0, 0, W, H);
+  const n = state.photos.length, w = Math.min(290, (H - 410) / 1.16), x0 = W / 2 - (n * w + (n - 1) * 30) / 2; // the photo album
+  state.photos.forEach((ph, i) => { const k = ease(clamp((state.t - i * 0.2) / 0.5, 0, 1)); G.globalAlpha = k; drawPolaroid(x0 + i * (w + 30), 134 + (1 - k) * 40, w, ph, state.t, (i - 1) * 0.05); G.globalAlpha = 1; });
+  const bn = tune.boardSize, have = onBoard(), r = 26, gap = 62, sx0 = W / 2 - (bn - 1) * gap / 2, sy = H - 214; // the sticker row
+  rr(sx0 - 44, sy - 40, (bn - 1) * gap + 88, 80, 40); fillStroke('#FFF6E0', 5, '#E8A0C0');
+  for (let i = 0; i < bn; i++) {
+    const x = sx0 + i * gap;
+    G.beginPath(); G.arc(x, sy, r * 0.92, 0, Math.PI * 2); G.setLineDash([6, 6]); fillStroke('rgba(255,255,255,0.8)', 3, 'rgba(59,63,92,0.3)'); G.setLineDash([]);
+    if (i < have - 1) drawSticker(x, sy, r, save.stickers - have + i);
+    else if (i === have - 1 && state.sticker) { // the new one flies into its place
+      const k = clamp(state.sticker.t / 0.9, 0, 1), e = ease(k), fx = W / 2 + (x - W / 2) * e, fy = 60 + (sy - 60) * e;
+      G.save(); G.translate(fx, fy); G.rotate((1 - e) * 5); G.scale(1 + (1 - e) * 1.5, 1 + (1 - e) * 1.5); drawSticker(0, 0, r, state.sticker.k); G.restore();
+    }
+  }
+  const A = resultBtn(0), B = resultBtn(1);
+  bigButton(A, '#FF8FB8'); iconReplay(A.x + A.w / 2, A.y + A.h / 2, 90);
+  bigButton(B, '#FFB547'); iconHouse(B.x + B.w / 2, B.y + B.h / 2 + 6, 80);
+  drawParticles();
+  drawCorner();
+}
+
+const scenes = {
+  figures: { // every piece and place, for the outline check; ?page=1 shows the places
+    update(dt) { state.t += dt; },
+    draw() {
+      G.drawImage(bg, 0, 0, W, H);
+      if (Number(params.get('page')) === 1) {
+        ['room', 'ball', 'garden', 'star'].forEach((key, i) => { const R = { x: 30 + (i % 2) * 620, y: 20 + Math.floor(i / 2) * (H / 2 - 10), w: 600, h: H / 2 - 30 }; drawPlace(key, R, 1, { party: key !== 'room' }); if (key !== 'room') drawGuests(R, 1); const b = kidAt(R); drawKid(b.x, b.y, b.s, TITLE_KIDS[i % 2][0], TITLE_KIDS[i % 2][1], { t: 1, happy: i > 1 }); });
+        drawInvite(640, H / 2, 0.8, 'garden', '#72D9B0');
+        return;
+      }
+      KINDS.forEach((k, r) => WARDROBE[k].forEach((id, c) => { const x = 520 + c * 124, y = 62 + r * 122; rr(x - 56, y - 56, 112, 112, 20); fillStroke('#fff', 3, '#F1C4D8'); drawItem(id, x, y, 100, ITEMS[id].def, 1); }));
+      drawKid(120, H - 30, 0.56, { who: 'princess', skin: 0 }, startWorn('princess'), {});
+      drawKid(330, H - 30, 0.56, TITLE_KIDS[1][0], TITLE_KIDS[1][1], {});
+      drawSticker(80, 70, 44, 0); drawSticker(190, 70, 44, 1);
+    },
+  },
+  title: { update: updateTitle, draw: drawTitle },
+  pick: { update: updatePick, draw: drawPick },
+  play: { update: updatePlay, draw: drawPlay },
+  results: { update: updateResults, draw: drawResults },
+};
+
+
+// ---- Loop: fixed step, frame time clamped ---------------------------------------------
+function step() {
+  if (pressed('KeyM')) { setMuted(!muted); hit.delete('KeyM'); }
+  scenes[scene].update(STEP); hit.clear(); taps.length = 0;
+}
+let last, acc = 0, ALPHA = 1; // ALPHA: how far the frame is between the last two steps
+function tick() {
+  const now = clock.now();
+  acc += Math.min(now - last, 0.25); last = now; // a stall never fast-forwards the game
+  while (acc >= STEP) { step(); acc -= STEP; }
+  ALPHA = acc / STEP;
+  drawFrame();
+}
+function drawFrame() { G = ctx; scenes[scene].draw(); }
+function frame() { tick(); requestAnimationFrame(frame); }
+// A headless browser on a time budget runs timers but almost no animation frames: a timer
+// ticks when no frame has come for 100 ms on a visible page; a hidden tab stays paused.
+function timer() { if (document.visibilityState === 'visible' && clock.now() - last > 0.1) tick(); }
+
+// ---- What a check can read and drive (?manual=1 stops the loop; players never see it) ----
+window.game = {
+  get scene() { return scene; },
+  get state() { return state; },
+  press(code) { hit.add(code); },
+  hold(code, on) { on ? down.add(code) : down.delete(code); },
+  tap(x, y) { taps.push({ x, y }); },
+  get events() { return events; }, // the loop steps; a check empties it
+  step(n = 1, draw = true, alpha = 1) {
+    for (let i = 0; i < n; i++) step();
+    if (draw) { ALPHA = alpha; drawFrame(); }
+  },
+};
+
+addEventListener('resize', fit); fit();
+reset();
+scene = params.get('scene') || 'title';
+if (scene === 'pick') state.kid.skin = clamp(Number(params.get('skin')) || 0, 0, SKINS.length - 1);
+if (scene === 'play') { // ?scene=play&who=prince&skin=1&ev=1&wear=ballGown:pink,wand&tab=crown&phase=dress|invite|show|photo&at=2&changes=3
+  const who = params.get('who') === 'prince' ? 'prince' : 'princess';
+  state.kid = { who, skin: clamp(Number(params.get('skin')) || 0, 0, SKINS.length - 1) }; state.worn = startWorn(who); state.cols = startCols(who);
+  state.invites = pickInvites(); state.ei = clamp(Number(params.get('ev')) || 0, 0, EVENTS.length - 1);
+  for (let i = 0; i < state.ei; i++) state.photos.push({ ev: EVENTS[i], kid: Object.assign({}, state.kid), worn: copyWorn(TITLE_KIDS[who === 'prince' ? 1 : 0][1]), match: i === 0 });
+  (params.get('wear') || '').split(',').filter(Boolean).forEach(s => { const [id, col] = s.split(':'); if (ITEMS[id]) { const k = ITEMS[id].kind; if (col) state.cols[k] = col; state.worn[k] = { id, col: state.cols[k] }; } });
+  if (params.get('tab')) state.kind = params.get('tab');
+  setPhase(params.get('phase') || 'dress'); state.phaseT = Number(params.get('at')) || 0; state.inviteT = 99; state.saidHowto = true;
+  state.changes = Number(params.get('changes')) || 0; state.match = matchInvite(); state.twirled = state.phase === 'show' && state.phaseT >= tune.walkTime;
+}
+if (scene === 'results') {
+  save.stickers = 3; state.sticker = { k: 2, t: 0 }; state.waitUntil = 0.8;
+  state.photos = EVENTS.map((e, i) => ({ ev: e, kid: TITLE_KIDS[i % 2][0], worn: TITLE_KIDS[i % 2][1], match: i === 1 }));
+}
+/** Checks: drag with one finger from (x0, y0) to (x1, y1) over n steps, then let go. */
+window.game.drag = (x0, y0, x1, y1, n = 10) => {
+  ptr.on = true; ptr.id = -1; ptr.x = x0; ptr.y = y0; taps.push({ x: x0, y: y0 }); step();
+  for (let i = 1; i <= n; i++) { ptr.x = x0 + (x1 - x0) * i / n; ptr.y = y0 + (y1 - y0) * i / n; step(); }
+  ptr.on = false; ups.push({ x: x1, y: y1 }); step(); drawFrame();
+};
+// ?demo=drag: drag the first dress onto the child with the finger code; ?demo=tap: the crown tab, the second card, then the blue paint.
+if (params.get('demo') && scene === 'play') setTimeout(() => {
+  if (params.get('demo') === 'drag') { state.kind = 'dress'; const C = cardRect(0), R = stageRect(); window.game.drag(C.x + 90, C.y + 80, R.x + R.w / 2, R.y + R.h / 2, 12); }
+  else { const T = tabRect(2); window.game.tap(T.x + 40, T.y + 40); step(); const C = cardRect(1); window.game.tap(C.x + 80, C.y + 80); step(); ups.push({ x: C.x + 80, y: C.y + 80 }); step(); const P = swatchRect(2); window.game.tap(P.x + 30, P.y + 30); step(); }
+}, 300);
+last = clock.now();
+if (params.get('manual') === '1') drawFrame();
+else { requestAnimationFrame(frame); setInterval(timer, 50); }
+</script>
+<script>
+// Full screen: the first tap on this page hides the browser bars (from the home screen it is full already).
+// pointerup, not pointerdown: a touch counts as a user gesture only when it ends.
+(function () {
+  var d = document, el = d.documentElement, req = el.requestFullscreen || el.webkitRequestFullscreen;
+  if (!req || matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches || navigator.standalone) return;
+  d.addEventListener('pointerup', function () {
+    if (d.fullscreenElement || d.webkitFullscreenElement) return;
+    try { var p = req.call(el, { navigationUI: 'hide' }); if (p && p.catch) p.catch(function () {}); } catch (e) { /* not allowed here: stay as is */ }
+  }, { once: true, capture: true });
+})();
+</script>
+</body>
+</html>

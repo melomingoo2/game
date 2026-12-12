@@ -1,0 +1,250 @@
+<!doctype html>
+<!-- The hub of six-year/: one big picture card per game. The list is games.js, written by
+     .claude/scripts/six-year-publish.sh; this page itself is edited by hand. -->
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#CDEBFA">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-title" content="놀이터">
+<title>어린이 놀이터</title>
+<style>
+  :root { --ink: #5B3A24; --coral: #F2766B; --font: "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif; }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden; font-family: var(--font); color: var(--ink);
+    touch-action: none; user-select: none; -webkit-user-select: none;
+    -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; overscroll-behavior: none;
+    background: linear-gradient(#CDEBFA 0%, #FFF6E3 62%, #FFF6E3 100%);
+  }
+  /* the meadow: two soft hills at the bottom */
+  body::before, body::after { content: ""; position: fixed; left: -10%; right: -10%; border-radius: 50% 50% 0 0; z-index: 0; }
+  body::before { bottom: -16vh; height: 34vh; background: #CDEBB0; }
+  body::after  { bottom: -22vh; height: 30vh; background: #A9DB8C; left: 20%; right: -30%; }
+  .cloud { position: fixed; z-index: 0; width: 160px; height: 56px; background: #fff; border-radius: 40px; opacity: 0.9; }
+  .cloud::before, .cloud::after { content: ""; position: absolute; background: #fff; border-radius: 50%; }
+  .cloud::before { width: 70px; height: 70px; left: 24px; top: -34px; }
+  .cloud::after  { width: 54px; height: 54px; left: 78px; top: -22px; }
+  #app {
+    position: fixed; z-index: 1;
+    top: env(safe-area-inset-top, 0px); bottom: env(safe-area-inset-bottom, 0px);
+    left: env(safe-area-inset-left, 0px); right: env(safe-area-inset-right, 0px);
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3.5vh;
+    padding: 2vh 3vw;
+  }
+  h1 {
+    margin: 0; font-size: min(9vh, 6vw); line-height: 1.1; max-width: calc(100vw - 440px); text-align: center; color: var(--coral); letter-spacing: 0.02em;
+    text-shadow: 4px 4px 0 #fff, -4px -4px 0 #fff, 4px -4px 0 #fff, -4px 4px 0 #fff, 0 4px 0 #fff, 0 -4px 0 #fff, 4px 0 0 #fff, -4px 0 0 #fff;
+  }
+  #row { display: flex; align-items: center; gap: 2vw; width: 100%; justify-content: center; }
+  #grid {
+    display: flex; flex-wrap: wrap; justify-content: center; align-content: center; gap: 3vh 2.4vw;
+    width: min(80vw, 1240px);
+  }
+  .card {
+    display: flex; flex-direction: column; align-items: center; gap: 1.2vh;
+    width: min(18vw, 34vh); min-width: 190px; padding: 1.4vh; border-radius: 28px;
+    background: #FFFDF5; border: 6px solid var(--ink); box-shadow: 0 8px 0 #E3CFA8;
+    text-decoration: none; color: var(--ink); transition: transform 0.08s;
+  }
+  .card:active { transform: translateY(6px) scale(0.97); box-shadow: 0 2px 0 #E3CFA8; }
+  .pic {
+    width: 100%; aspect-ratio: 16 / 10; border-radius: 18px; overflow: hidden;
+    background: #F2766B; display: flex; align-items: center; justify-content: center;
+  }
+  .pic img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
+  .pic svg { width: 40%; height: 60%; }
+  .name { font-weight: 800; font-size: min(4.4vh, 2.6vw); line-height: 1.2; padding-bottom: 0.4vh; text-align: center; word-break: keep-all; }
+  .arrow {
+    flex: none; width: 96px; height: 96px; border-radius: 50%; border: 5px solid #3E8E3D;
+    background: #6CC56B; box-shadow: 0 8px 0 #3E8E3D; display: flex; align-items: center; justify-content: center;
+    visibility: hidden;
+  }
+  .arrow.on { visibility: visible; }
+  .arrow:active { transform: translateY(6px); box-shadow: 0 2px 0 #3E8E3D; }
+  .arrow svg { width: 52px; height: 52px; }
+  #dots { display: flex; gap: 14px; min-height: 18px; }
+  #dots i { width: 18px; height: 18px; border-radius: 50%; background: #E6D7BD; }
+  #dots i.on { background: #F2B630; }
+  #rotate {
+    display: none; position: fixed; inset: 0; z-index: 10; background: #FFF6E3;
+    flex-direction: column; align-items: center; justify-content: center; gap: 24px;
+    font: bold 40px var(--font); color: var(--ink);
+  }
+  @media (orientation: portrait) { #rotate { display: flex; } }
+  /* language: 가 (한국어) | A (English), top right; the choice is kept and every game follows it */
+  #lang {
+    position: fixed; z-index: 2; display: flex; gap: 14px;
+    top: calc(env(safe-area-inset-top, 0px) + 18px); right: calc(env(safe-area-inset-right, 0px) + 22px);
+  }
+  #lang div {
+    min-width: 84px; height: 76px; padding: 0 14px; border-radius: 24px; border: 5px solid #E3CFA8;
+    background: #FFFDF5; box-shadow: 0 7px 0 #E3CFA8; color: var(--ink);
+    display: flex; align-items: center; justify-content: center; font: 800 38px var(--font);
+  }
+  #lang div.on { background: var(--coral); border-color: #C94F45; box-shadow: 0 7px 0 #C94F45; color: #fff; }
+  #lang div:active { transform: translateY(5px); box-shadow: 0 2px 0 #C94F45; }
+  /* full screen on/off, top left; hidden where the browser cannot, or when opened from the home screen */
+  #fs {
+    position: fixed; z-index: 2; display: none; align-items: center; justify-content: center;
+    top: calc(env(safe-area-inset-top, 0px) + 18px); left: calc(env(safe-area-inset-left, 0px) + 22px);
+    width: 84px; height: 76px; border-radius: 24px; border: 5px solid #E3CFA8;
+    background: #FFFDF5; box-shadow: 0 7px 0 #E3CFA8;
+  }
+  #fs.can { display: flex; }
+  #fs:active { transform: translateY(5px); box-shadow: 0 2px 0 #E3CFA8; }
+  #fs svg { width: 44px; height: 44px; }
+  #fs .in { display: none; }
+  #fs.on .out { display: none; }
+  #fs.on .in { display: block; }
+  /* phones held sideways (short screens): one row of 3 cards, smaller buttons and title.
+     COMPACT_MQ in the script must match this query. */
+  @media (max-height: 540px) and (orientation: landscape) {
+    #app { gap: 2.5vh; padding: 1.5vh 2vw; }
+    h1 { font-size: min(10vh, 5.4vw); max-width: calc(100vw - 340px); text-shadow: 3px 3px 0 #fff, -3px -3px 0 #fff, 3px -3px 0 #fff, -3px 3px 0 #fff, 0 3px 0 #fff, 0 -3px 0 #fff, 3px 0 0 #fff, -3px 0 0 #fff; }
+    #row { gap: 1.6vw; }
+    #grid { width: auto; flex-wrap: nowrap; gap: 2.4vw; }
+    .card { width: min(22vw, 50vh); min-width: 0; padding: 1.2vh; gap: 0.8vh; border-width: 4px; border-radius: 20px; box-shadow: 0 6px 0 #E3CFA8; }
+    .pic { border-radius: 12px; }
+    .name { font-size: min(6vh, 2.6vw); }
+    .arrow { width: 64px; height: 64px; border-width: 4px; box-shadow: 0 6px 0 #3E8E3D; }
+    .arrow svg { width: 36px; height: 36px; }
+    #dots { gap: 10px; min-height: 12px; }
+    #dots i { width: 12px; height: 12px; }
+    #lang { gap: 10px; top: calc(env(safe-area-inset-top, 0px) + 10px); right: calc(env(safe-area-inset-right, 0px) + 12px); }
+    #lang div { min-width: 64px; height: 64px; padding: 0 10px; border-width: 4px; border-radius: 18px; font-size: 30px; box-shadow: 0 5px 0 #E3CFA8; }
+    #lang div.on { box-shadow: 0 5px 0 #C94F45; }
+    #fs { width: 64px; height: 64px; border-width: 4px; border-radius: 18px; box-shadow: 0 5px 0 #E3CFA8;
+          top: calc(env(safe-area-inset-top, 0px) + 10px); left: calc(env(safe-area-inset-left, 0px) + 12px); }
+    #fs svg { width: 34px; height: 34px; }
+    .cloud { transform: scale(0.6); }
+  }
+  @media (orientation: portrait) and (max-width: 540px) {
+    #rotate { font-size: 28px; }
+    #rotate svg { width: 160px; height: 130px; }
+  }
+</style>
+</head>
+<body>
+<div class="cloud" style="left:8%;top:12%"></div>
+<div class="cloud" style="right:10%;top:8%;transform:scale(0.8)"></div>
+<div id="fs" role="button" aria-label="전체 화면">
+  <svg class="out" viewBox="0 0 44 44" fill="none" stroke="#5B3A24" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15V4h11M29 4h11v11M40 29v11H29M15 40H4V29"/></svg>
+  <svg class="in" viewBox="0 0 44 44" fill="none" stroke="#5B3A24" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"><path d="M15 4v11H4M40 15H29V4M29 40V29h11M4 29h11v11"/></svg>
+</div>
+<div id="lang"><div data-lang="ko" role="button" aria-label="한국어">가</div><div data-lang="en" role="button" aria-label="English">A</div></div>
+<div id="app">
+  <h1>어린이 놀이터</h1>
+  <div id="row">
+    <div class="arrow" id="prev" role="button" aria-label="이전">
+      <svg viewBox="0 0 52 52"><path d="M34 8 L14 26 L34 44" fill="none" stroke="#fff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </div>
+    <div id="grid"></div>
+    <div class="arrow" id="next" role="button" aria-label="다음">
+      <svg viewBox="0 0 52 52"><path d="M18 8 L38 26 L18 44" fill="none" stroke="#fff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </div>
+  </div>
+  <div id="dots"></div>
+</div>
+<div id="rotate">
+  <svg width="220" height="180" viewBox="0 0 220 180" aria-hidden="true">
+    <rect x="70" y="10" width="80" height="140" rx="14" fill="#fff" stroke="#5B3A24" stroke-width="6" opacity="0.45"/>
+    <rect x="40" y="60" width="140" height="80" rx="14" fill="#F2766B" stroke="#5B3A24" stroke-width="6"/>
+    <path d="M160 30 q40 10 36 50" fill="none" stroke="#5B3A24" stroke-width="6" stroke-linecap="round"/>
+    <path d="M184 70 l12 12 l10 -16" fill="none" stroke="#5B3A24" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+  <div>가로로 돌려 주세요</div>
+</div>
+<script src="games.js"></script>
+<script>
+'use strict';
+// One page of big cards at a time (6 at most, 3 on a phone held sideways), with arrow buttons
+// when there are more: no scrolling. COMPACT_MQ matches the compact @media block in the CSS.
+const COMPACT_MQ = matchMedia('(max-height: 540px) and (orientation: landscape)');
+const perPage = () => (COMPACT_MQ.matches ? 3 : 6);
+// Language for the whole service, kept where every game reads it ('six-year.lang': 'ko' | 'en').
+const LANG_KEY = 'six-year.lang';
+let lang = 'ko';
+const langParam = new URLSearchParams(location.search).get('lang'); // ?lang=en: also picks it
+try { if (localStorage.getItem(LANG_KEY) === 'en') lang = 'en'; } catch (e) { /* private mode: Korean */ }
+if (langParam === 'en' || langParam === 'ko') lang = langParam;
+const HUB_TEXT = { ko: { title: '어린이 놀이터', rotate: '가로로 돌려 주세요', prev: '이전', next: '다음' },
+                   en: { title: 'Kids Playground', rotate: 'Please turn sideways', prev: 'Back', next: 'Next' } };
+function setLang(l) {
+  lang = l === 'en' ? 'en' : 'ko';
+  try { localStorage.setItem(LANG_KEY, lang); } catch (e) { /* private mode: this visit only */ }
+  const T = HUB_TEXT[lang];
+  document.documentElement.lang = lang; document.title = T.title;
+  document.querySelector('h1').textContent = T.title;
+  document.querySelector('#rotate div').textContent = T.rotate;
+  document.getElementById('prev').setAttribute('aria-label', T.prev);
+  document.getElementById('next').setAttribute('aria-label', T.next);
+  for (const b of document.querySelectorAll('#lang div')) b.classList.toggle('on', b.dataset.lang === lang);
+  if (typeof show === 'function' && grid) show();
+}
+const games = Array.isArray(window.GAMES) ? window.GAMES : [];
+const grid = document.getElementById('grid'), dots = document.getElementById('dots');
+const prev = document.getElementById('prev'), next = document.getElementById('next');
+let per = perPage(), page = 0;
+const pageCount = () => Math.max(1, Math.ceil(games.length / per));
+// Rotating or resizing can change the cards per page: stay on the page with the same first card.
+COMPACT_MQ.addEventListener('change', () => {
+  const first = page * per; per = perPage(); page = Math.floor(first / per); show();
+});
+
+// A drawn stand-in picture for a game with no thumb.png: a coral card back with a white star.
+const STAR = '<svg viewBox="0 0 100 100"><path d="M50 6 L62 38 L96 38 L68 58 L79 92 L50 71 L21 92 L32 58 L4 38 L38 38 Z" fill="#fff"/></svg>';
+
+function card(g) {
+  const a = document.createElement('a');
+  a.className = 'card';
+  a.href = encodeURIComponent(g.id) + '/index.html'; // relative: works from disk and under any folder
+  const pic = document.createElement('div'); pic.className = 'pic';
+  const thumb = (lang === 'en' && g.thumb_en) || g.thumb;
+  if (thumb) { const img = new Image(); img.src = thumb; img.alt = ''; img.draggable = false; pic.appendChild(img); }
+  else pic.innerHTML = STAR;
+  const name = document.createElement('div'); name.className = 'name'; name.textContent = (lang === 'en' && g.title_en) || g.title;
+  a.append(pic, name);
+  return a;
+}
+function show() {
+  const pages = pageCount();
+  grid.replaceChildren(...games.slice(page * per, (page + 1) * per).map(card));
+  prev.classList.toggle('on', page > 0);
+  next.classList.toggle('on', page < pages - 1);
+  dots.replaceChildren(...(pages > 1 ? Array.from({ length: pages }, (_, i) => {
+    const d = document.createElement('i'); if (i === page) d.className = 'on'; return d;
+  }) : []));
+}
+prev.addEventListener('pointerup', () => { if (page > 0) { page--; show(); } });
+next.addEventListener('pointerup', () => { if (page < pageCount() - 1) { page++; show(); } });
+for (const ev of ['gesturestart', 'dblclick', 'contextmenu', 'selectstart', 'dragstart']) document.addEventListener(ev, e => e.preventDefault());
+document.addEventListener('touchmove', e => e.preventDefault(), { passive: false });
+for (const b of document.querySelectorAll('#lang div')) b.addEventListener('pointerup', () => setLang(b.dataset.lang));
+setLang(lang);
+
+// Full screen: the first tap anywhere turns it on; the top-left button turns it on and off.
+// From the home screen (manifest display: fullscreen) the page is full already, so the button hides.
+(function () {
+  const d = document, el = d.documentElement, btn = document.getElementById('fs');
+  const req = el.requestFullscreen || el.webkitRequestFullscreen;
+  const exit = d.exitFullscreen || d.webkitExitFullscreen;
+  const app = matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches || navigator.standalone;
+  if (!req || app) return;
+  const isOn = () => !!(d.fullscreenElement || d.webkitFullscreenElement);
+  const on = () => { try { const p = req.call(el, { navigationUI: 'hide' }); if (p && p.catch) p.catch(() => {}); } catch (e) { /* not allowed: stay */ } };
+  const off = () => { try { const p = exit.call(d); if (p && p.catch) p.catch(() => {}); } catch (e) { /* already out */ } };
+  const mark = () => btn.classList.toggle('on', isOn());
+  btn.classList.add('can'); mark();
+  d.addEventListener('fullscreenchange', mark); d.addEventListener('webkitfullscreenchange', mark);
+  btn.addEventListener('pointerup', e => { e.stopPropagation(); isOn() ? off() : on(); });
+  d.addEventListener('pointerup', () => { if (!isOn()) on(); }, { once: true }); // pointerup: a touch is a gesture when it ends
+})();
+</script>
+</body>
+</html>
