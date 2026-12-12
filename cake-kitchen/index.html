@@ -396,36 +396,295 @@ function ingModel(k) {
   }
   return g;
 }
-/** A topping, sitting on its local y = 0, pointing up +y. r: the random generator for sprinkles. */
-function topModel(k, r) {
-  const g = new THREE.Group();
-  if (k === 'strawberry') strawberryModel(g, 0, 0, 0, 1);
-  else if (k === 'blueberry') { outline(mesh(sph(0.05, 12, 10), '#4B5FB8', g, 0, 0.045, 0), 1.1); mesh(cyl(0.018, 0.012, 0.012, 6), '#2E3A78', g, 0, 0.095, 0); }
-  else if (k === 'cherry') {
-    outline(mesh(sph(0.06, 14, 10), '#D7263D', g, 0, 0.055, 0), 1.1);
-    const st = mesh(cyl(0.007, 0.007, 0.12, 5), '#5B8A3A', g, 0.02, 0.15, 0); st.rotation.z = -0.3;
-    mesh(sph(0.015, 6, 4), '#FFFFFF', g, -0.02, 0.08, 0.045);
-  } else if (k === 'candle') {
-    const cols = ['#FF8FB8', '#FFFFFF', '#7EC4F5', '#FFFFFF', '#FF8FB8'];
-    cols.forEach((c, i) => mesh(cyl(0.022, 0.022, 0.045, 10), c, g, 0, 0.0225 + i * 0.045, 0));
-    mesh(cyl(0.004, 0.004, 0.03, 4), '#3B3F5C', g, 0, 0.24, 0);
-    const flame = grp(g, 0, 0.27, 0);
-    mesh(sph(0.026, 10, 8), new THREE.MeshBasicMaterial({ color: 0xFFB43C }), flame, 0, 0, 0).scale.y = 1.5;
-    mesh(sph(0.014, 8, 6), new THREE.MeshBasicMaterial({ color: 0xFFF4B0 }), flame, 0, -0.005, 0.006).scale.y = 1.4;
-    noRay(flame); flame.visible = false; g.userData.flame = flame;
-  } else if (k === 'choco') { const c = outline(mesh(rbox(0.13, 0.03, 0.1, 0.01), '#5A3420', g, 0, 0.04, 0), 1.08); c.rotation.set(0.5, 0.3, 0.2); for (const x of [-0.03, 0.03]) mesh(rbox(0.05, 0.012, 0.04, 0.005), '#6E4229', c, x, 0.018, 0); }
-  else if (k === 'star') { const s = outline(mesh(starGeo(0.07, 0.032, 0.025), '#FFD23F', g, 0, 0.075, 0), 1.08); s.rotation.y = 0.4; }
-  else if (k === 'flower') {
-    for (let i = 0; i < 6; i++) mesh(sph(0.033, 10, 8), '#FF9EC4', g, Math.cos(i * PI / 3) * 0.045, 0.035, Math.sin(i * PI / 3) * 0.045);
-    mesh(sph(0.03, 10, 8), '#FFE07A', g, 0, 0.05, 0);
-    const l = mesh(sph(0.03, 8, 6), '#6CC56B', g, 0.075, 0.02, 0.05); l.scale.set(1.4, 0.4, 0.7);
-  } else if (k === 'sprinkle') {
-    const cols = ['#FF6FA8', '#7EC4F5', '#FFD23F', '#72D9B0', '#B48CF0', '#FF8A3D'];
-    for (let i = 0; i < 12; i++) {
-      const a = r() * PI * 2, d = Math.sqrt(r()) * 0.11;
-      const m = mesh(cyl(0.009, 0.009, 0.045, 5), cols[i % cols.length], g, Math.cos(a) * d, 0.012, Math.sin(a) * d);
-      m.rotation.set(PI / 2, 0, r() * PI);
+// ---- Realistic cake parts: soft studio reflections, glossy fruit, piped cream ------------------
+let ENV = null;
+/** A soft studio light picture the cake and toppings reflect (made once). */
+function getEnv() {
+  if (ENV) return ENV;
+  const pm = new THREE.PMREMGenerator(renderer), sc = new THREE.Scene();
+  const g = new THREE.SphereGeometry(10, 32, 16), col = [], p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) { const k = clamp(p.getY(i) / 10 * 0.5 + 0.5, 0, 1); col.push(lerp(0.72, 1.0, k), lerp(0.6, 0.97, k), lerp(0.55, 0.93, k)); }
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  sc.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide })));
+  for (const [x, y, z, w, h] of [[-4, 6, 5, 5, 3], [5, 4, 3, 3, 3], [0, 8, -4, 6, 2]]) {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: 0xFFFFFF, side: THREE.DoubleSide }));
+    m.position.set(x, y, z); m.lookAt(0, 0, 0); sc.add(m);
+  }
+  ENV = pm.fromScene(sc, 0.04).texture; pm.dispose();
+  return ENV;
+}
+const RMATS = {};
+/** A realistic (lit, glossy) material, one per colour and finish. */
+function matReal(c, rough = 0.6, metal = 0, extra) {
+  const key = c + '|' + rough + '|' + metal + (extra ? '|' + Object.entries(extra).map(([k, v]) => k + '=' + v).join(',') : '');
+  return RMATS[key] || (RMATS[key] = new THREE.MeshStandardMaterial(Object.assign({ color: c, roughness: rough, metalness: metal, envMap: getEnv(), envMapIntensity: 0.75 }, extra || {})));
+}
+const TEX = {}, TMATS = {};
+/** A picture drawn once into a texture. */
+function canvasMap(key, w, h, draw, rep) {
+  if (TEX[key]) return TEX[key];
+  const c = mk(w, h); draw(c.getContext('2d'), w, h);
+  const t = new THREE.CanvasTexture(c); t.anisotropy = 4;
+  if (rep) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rep[0], rep[1]); }
+  return (TEX[key] = t);
+}
+function texMat(key, map, rough = 0.5, extra) {
+  return TMATS[key] || (TMATS[key] = new THREE.MeshStandardMaterial(Object.assign({ map, roughness: rough, metalness: 0, envMap: getEnv(), envMapIntensity: 0.7 }, extra || {})));
+}
+const M4 = (x, y, z, sx = 1, sy = sx, sz = sx, rx = 0, ry = 0, rz = 0) => new THREE.Matrix4().compose(new V3(x, y, z), new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz)), new V3(sx, sy, sz));
+/** Many small pieces joined into one geometry (one draw), with a colour per piece. Cached by key. */
+function mergeGeo(key, partsFn) {
+  return geo(key, () => {
+    let n = 0;
+    const gs = partsFn().map(([g0, m, c]) => { const g = (g0.index ? g0.toNonIndexed() : g0.clone()).applyMatrix4(m); n += g.attributes.position.count; return [g, c]; });
+    const pos = new Float32Array(n * 3), nor = new Float32Array(n * 3), col = new Float32Array(n * 3), cc = new THREE.Color();
+    let o = 0;
+    for (const [g, c] of gs) {
+      const k = g.attributes.position.count;
+      pos.set(g.attributes.position.array, o * 3); nor.set(g.attributes.normal.array, o * 3);
+      cc.set(c === undefined ? 0xFFFFFF : c);
+      for (let i = 0; i < k; i++) { col[(o + i) * 3] = cc.r; col[(o + i) * 3 + 1] = cc.g; col[(o + i) * 3 + 2] = cc.b; }
+      o += k; g.dispose();
     }
+    const out = new THREE.BufferGeometry();
+    out.setAttribute('position', new THREE.BufferAttribute(pos, 3)); out.setAttribute('normal', new THREE.BufferAttribute(nor, 3)); out.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    return out;
+  });
+}
+/** A piped buttercream swirl (a star tip squeezed and twisted), standing on y = 0. */
+function pipedGeo(R = 0.045, h = 0.07, twist = 1.6, n = 8, tip = 0.12) {
+  return geo('pipe' + [R, h, twist, n, tip], () => {
+    const sh = new THREE.Shape();
+    for (let i = 0; i < n * 2; i++) { const a = i * PI / n, q = i % 2 ? R * 0.7 : R; i ? sh.lineTo(Math.cos(a) * q, Math.sin(a) * q) : sh.moveTo(Math.cos(a) * q, Math.sin(a) * q); }
+    const g = new THREE.ExtrudeGeometry(sh, { depth: h, steps: 12, bevelEnabled: false, curveSegments: 2 });
+    g.rotateX(-PI / 2);
+    const p = g.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const y = p.getY(i), t = clamp(y / h, 0, 1), sc = Math.max(tip, Math.pow(1 - t, 0.75)) * (1 + 0.12 * Math.sin(t * PI)), a = t * twist;
+      const x = p.getX(i) * sc, z = p.getZ(i) * sc;
+      p.setXYZ(i, x * Math.cos(a) - z * Math.sin(a), y, x * Math.sin(a) + z * Math.cos(a));
+    }
+    g.computeVertexNormals(); return g;
+  });
+}
+const SPR_COLS = [0xFF6FA8, 0x7EC4F5, 0xFFD23F, 0x72D9B0, 0xB48CF0, 0xFF8A3D, 0xFFFFFF];
+const berryProfile = () => [[0, 0], [0.018, 0.01], [0.036, 0.028], [0.05, 0.052], [0.059, 0.078], [0.062, 0.1], [0.058, 0.117], [0.047, 0.129], [0.027, 0.136], [0.001, 0.138]].map(([x, y]) => new THREE.Vector2(x, y));
+const berryGeo = () => geo('berry', () => new THREE.LatheGeometry(berryProfile(), 28));
+const berrySeeds = () => mergeGeo('berrySeeds', () => {
+  const P = berryProfile(), out = [], seed = sph(0.0045, 6, 4);
+  for (let row = 0; row < 6; row++) {
+    const y = 0.016 + row * 0.019; let r0 = 0;
+    for (let i = 1; i < P.length; i++) if (P[i].y >= y) { const A = P[i - 1], B = P[i]; r0 = lerp(A.x, B.x, (y - A.y) / (B.y - A.y)); break; }
+    const n = Math.max(4, Math.round(r0 * 140));
+    for (let j = 0; j < n; j++) { const a = (j + (row % 2) * 0.5) / n * PI * 2; out.push([seed, M4(Math.cos(a) * r0 * 1.01, y, Math.sin(a) * r0 * 1.01, 1, 1.5, 1), 0xF2D16B]); }
+  }
+  return out;
+});
+function calyx(g, y) {
+  const leaf = geo('calyxLeaf', () => { const q = new THREE.SphereGeometry(0.02, 8, 6); q.scale(0.8, 0.25, 2.4); q.translate(0, 0, 0.04); return q; });
+  const m = matReal('#3E9B3E', 0.55);
+  for (let i = 0; i < 7; i++) { const l = new THREE.Mesh(leaf, m); l.position.y = y; l.rotation.y = i / 7 * PI * 2; l.rotateX(0.3); g.add(l); }
+  const st = new THREE.Mesh(cyl(0.005, 0.006, 0.03, 6), matReal('#4E8A2E', 0.6)); st.position.y = y + 0.013; g.add(st);
+}
+const mintLeafGeo = () => geo('mintLeaf', () => {
+  const sh = new THREE.Shape(); sh.moveTo(0, 0); sh.quadraticCurveTo(0.032, 0.03, 0, 0.078); sh.quadraticCurveTo(-0.032, 0.03, 0, 0);
+  return new THREE.ExtrudeGeometry(sh, { depth: 0.002, bevelEnabled: true, bevelThickness: 0.0015, bevelSize: 0.0015, bevelSegments: 1, curveSegments: 8 });
+});
+function mintLeaves(g, spots) {
+  for (const [x, z, a, t] of spots) { const l = new THREE.Mesh(mintLeafGeo(), matReal('#3FA34D', 0.4)); l.position.set(x, 0.008, z); l.rotation.set(-PI / 2 + t, 0, a); g.add(l); }
+}
+/** A slice of fruit (kiwi or orange) with its face drawn into a texture. */
+function fruitSlice(g, key, rind, draw) {
+  const face = texMat(key, canvasMap(key, 128, 128, draw), 0.3);
+  const s1 = new THREE.Mesh(cyl(0.065, 0.065, 0.014, 36), [matReal(rind, 0.7), face, face]);
+  s1.rotation.x = 1.1; s1.position.y = 0.05; g.add(s1);
+}
+function stripes(c, w, base, line, n = 3) { c.fillStyle = base; c.fillRect(0, 0, w, w); c.fillStyle = line; const st = w / n; for (let i = -n; i < n * 2; i++) { c.beginPath(); c.moveTo(i * st, 0); c.lineTo(i * st + st / 2, 0); c.lineTo(i * st + st / 2 + w * 0.5, w); c.lineTo(i * st + w * 0.5, w); c.fill(); } }
+/** A topping, sitting on its local y = 0, pointing up +y. r: the random generator for its looks. */
+function topModel(k, r) {
+  const g = new THREE.Group(), add = (geom, m, x = 0, y = 0, z = 0) => { const o = new THREE.Mesh(geom, m); o.position.set(x, y, z); g.add(o); return o; };
+  const RED = matReal('#D9262E', 0.3), WHITE = matReal('#FFFDF7', 0.7), DARK = matReal('#231A1E', 0.4), GOLD = matReal('#E9C25A', 0.25, 0.9);
+  if (k === 'strawberry') {
+    const b = grp(g, 0, -0.015, 0); b.add(new THREE.Mesh(berryGeo(), RED)); b.add(new THREE.Mesh(berrySeeds(), matReal('#FFFFFF', 0.5, 0, { vertexColors: true }))); calyx(b, 0.136);
+  } else if (k === 'halfberry') {
+    const b = grp(g, -0.069, 0.058, 0); b.rotation.z = -PI / 2;
+    b.add(new THREE.Mesh(geo('berryHalf', () => new THREE.LatheGeometry(berryProfile(), 16, 0, PI)), matReal('#D9262E', 0.3, 0, { side: THREE.DoubleSide })));
+    const face = geo('berryFace', () => {
+      const P = berryProfile(), sh = new THREE.Shape(); sh.moveTo(0, 0);
+      for (const q of P) sh.lineTo(q.y, q.x); for (let i = P.length - 1; i >= 0; i--) sh.lineTo(P[i].y, -P[i].x);
+      const q = new THREE.ShapeGeometry(sh, 8), uv = q.attributes.uv, ps = q.attributes.position;
+      for (let i = 0; i < ps.count; i++) uv.setXY(i, ps.getX(i) / 0.14, ps.getY(i) / 0.13 + 0.5);
+      q.rotateZ(PI / 2); q.rotateY(-PI / 2); q.translate(-0.001, 0, 0); return q;
+    });
+    b.add(new THREE.Mesh(face, texMat('berryFace', canvasMap('berryFace', 128, 128, (c, w, h) => {
+      c.fillStyle = '#D9262E'; c.fillRect(0, 0, w, h);
+      const gr = c.createRadialGradient(w * 0.42, h / 2, 3, w * 0.45, h / 2, w * 0.5);
+      gr.addColorStop(0, '#FFF6F4'); gr.addColorStop(0.4, '#FFBFC5'); gr.addColorStop(0.8, '#F2555F'); gr.addColorStop(1, '#D9262E');
+      c.fillStyle = gr; c.beginPath(); c.ellipse(w * 0.48, h / 2, w * 0.44, h * 0.38, 0, 0, PI * 2); c.fill();
+      c.strokeStyle = 'rgba(255,255,255,0.55)'; c.lineWidth = 1.5;
+      for (let i = 0; i < 9; i++) { const y = h / 2 + (i - 4) * 4; c.beginPath(); c.moveTo(w * 0.15, h / 2); c.quadraticCurveTo(w * 0.5, y, w * 0.9, h / 2 + (i - 4) * 9); c.stroke(); }
+    }), 0.35)));
+  } else if (k === 'blueberry') {
+    add(sph(0.042, 18, 14), matReal('#3B4A94', 0.55), 0, 0.036, 0).scale.set(1, 0.9, 1);
+    add(geo('bbCrown', () => { const q = new THREE.TorusGeometry(0.011, 0.004, 6, 10); q.rotateX(PI / 2); return q; }), matReal('#26305E', 0.6), 0, 0.073, 0);
+  } else if (k === 'raspberry') {
+    add(sph(0.04, 14, 10), matReal('#A81C36', 0.5), 0, 0.034, 0);
+    add(mergeGeo('rasp', () => {
+      const out = [], d = sph(0.0128, 8, 6);
+      for (let row = 0; row < 6; row++) { const th = 0.35 + row * 0.27, n = Math.round(4 + Math.sin(th) * 9); for (let j = 0; j < n; j++) { const a = (j + row * 0.5) / n * PI * 2; out.push([d, M4(Math.sin(th) * Math.cos(a) * 0.046, 0.034 + Math.cos(th) * 0.036, Math.sin(th) * Math.sin(a) * 0.046)]); } }
+      return out;
+    }), matReal('#D63454', 0.35));
+  } else if (k === 'cherry') {
+    add(sph(0.05, 22, 16), matReal('#B5122B', 0.16), 0, 0.045, 0).scale.set(1, 0.92, 1);
+    add(geo('cherryStem', () => new THREE.TubeGeometry(new THREE.CatmullRomCurve3([new V3(0, 0.085, 0), new V3(0.01, 0.13, 0), new V3(0.03, 0.17, 0.005), new V3(0.05, 0.19, 0.01)]), 12, 0.004, 6)), matReal('#5A7A2A', 0.6));
+  } else if (k === 'kiwi') {
+    fruitSlice(g, 'kiwi', '#8A6A3A', (c, w) => {
+      const m = w / 2; c.fillStyle = '#7A5A30'; c.fillRect(0, 0, w, w);
+      const gr = c.createRadialGradient(m, m, 2, m, m, m * 0.92); gr.addColorStop(0, '#FFFDE8'); gr.addColorStop(0.27, '#E8F5B4'); gr.addColorStop(0.36, '#A8D45A'); gr.addColorStop(1, '#6FAE2E');
+      c.fillStyle = gr; c.beginPath(); c.arc(m, m, m * 0.92, 0, PI * 2); c.fill();
+      c.strokeStyle = 'rgba(255,255,230,0.45)'; c.lineWidth = 1.5;
+      for (let i = 0; i < 28; i++) { const a = i / 28 * PI * 2; c.beginPath(); c.moveTo(m + Math.cos(a) * m * 0.3, m + Math.sin(a) * m * 0.3); c.lineTo(m + Math.cos(a) * m * 0.86, m + Math.sin(a) * m * 0.86); c.stroke(); }
+      c.fillStyle = '#1E1A14';
+      for (let i = 0; i < 34; i++) { const a = i / 34 * PI * 2, q = m * (0.36 + (i % 3) * 0.05); c.beginPath(); c.ellipse(m + Math.cos(a) * q, m + Math.sin(a) * q, 2.4, 1.2, a, 0, PI * 2); c.fill(); }
+    });
+  } else if (k === 'orange') {
+    fruitSlice(g, 'orange', '#F08A1C', (c, w) => {
+      const m = w / 2; c.fillStyle = '#F08A1C'; c.fillRect(0, 0, w, w);
+      c.fillStyle = '#FFF4E0'; c.beginPath(); c.arc(m, m, m * 0.9, 0, PI * 2); c.fill();
+      for (let i = 0; i < 10; i++) {
+        const a0 = i / 10 * PI * 2 + 0.05, a1 = (i + 1) / 10 * PI * 2 - 0.05;
+        const gr = c.createRadialGradient(m, m, 4, m, m, m * 0.84); gr.addColorStop(0, '#FFD27A'); gr.addColorStop(1, '#FFA733');
+        c.fillStyle = gr; c.beginPath(); c.moveTo(m + Math.cos((a0 + a1) / 2) * 5, m + Math.sin((a0 + a1) / 2) * 5); c.arc(m, m, m * 0.82, a0, a1); c.closePath(); c.fill();
+      }
+      c.fillStyle = '#FFF4E0'; c.beginPath(); c.arc(m, m, 5, 0, PI * 2); c.fill();
+    });
+  } else if (k === 'mint') {
+    mintLeaves(g, [[0, 0, -0.5, 0.45], [0.004, 0, 0.6, 0.55], [0, 0.004, 0.05, 0.7]]);
+  } else if (k === 'macaron') {
+    const cols = ['#FFB3C8', '#BDEBD3', '#D9C2F0', '#FFE59A', '#BFE0FF', '#FFC9A8'], col = cols[Math.floor(r() * cols.length)];
+    const mac = grp(g, 0, 0.05, 0); mac.rotation.x = 1.15;
+    const shellG = geo('macShell', () => { const q = new THREE.SphereGeometry(0.05, 28, 12, 0, PI * 2, 0, PI / 2); q.scale(1, 0.42, 1); return q; });
+    const shell = matReal(col, 0.6);
+    const t1 = new THREE.Mesh(shellG, shell); t1.position.y = 0.022; mac.add(t1);
+    const t2 = new THREE.Mesh(shellG, shell); t2.rotation.x = PI; t2.position.y = -0.022; mac.add(t2);
+    const foot = geo('macFoot', () => { const q = new THREE.TorusGeometry(0.047, 0.007, 6, 28); q.rotateX(PI / 2); return q; });
+    for (const y of [0.02, -0.02]) { const f = new THREE.Mesh(foot, matReal(shade(col, 0.95), 0.9)); f.position.y = y; mac.add(f); }
+    mac.add(new THREE.Mesh(cyl(0.043, 0.043, 0.026, 28), matReal('#FFF6EA', 0.7)));
+  } else if (k === 'meringue') {
+    add(pipedGeo(0.042, 0.085, 2.4, 8, 0.04), matReal(r() < 0.5 ? '#FFFDF8' : '#FFD6E2', 0.85));
+  } else if (k === 'choco') {
+    const bar = grp(g, 0, 0.03, 0); bar.rotation.set(0.9, 0, 0.15);
+    bar.add(new THREE.Mesh(rbox(0.11, 0.075, 0.018, 0.004), matReal('#3E2316', 0.3)));
+    for (const [x, y] of [[-0.027, -0.019], [0.027, -0.019], [-0.027, 0.019], [0.027, 0.019]]) { const q = new THREE.Mesh(rbox(0.045, 0.03, 0.01, 0.003), matReal('#4A2A1A', 0.3)); q.position.set(x, y, 0.01); bar.add(q); }
+  } else if (k === 'heartchoco') {
+    const h = add(heartGeo(0.055, 0.02), matReal(r() < 0.6 ? '#4A2617' : '#E87A9A', 0.22), 0, 0.045, 0); h.rotation.x = -0.25;
+  } else if (k === 'chocostick') {
+    const st = grp(g); st.rotation.set(0.3 * (r() - 0.5), 0, 0.35 * (r() - 0.5));
+    const b1 = new THREE.Mesh(cyl(0.009, 0.009, 0.22, 10), matReal('#E3B074', 0.8)); b1.position.y = 0.09; st.add(b1);
+    const c1 = new THREE.Mesh(cyl(0.0108, 0.0108, 0.15, 10), matReal(r() < 0.5 ? '#3A2014' : '#F2A7BE', 0.3)); c1.position.y = 0.125; st.add(c1);
+  } else if (k === 'cookie') {
+    const ck = grp(g, 0, 0.04, 0); ck.rotation.x = PI / 2 - 0.25;
+    const disc = geo('cookieDisc', () => new THREE.CylinderGeometry(0.055, 0.055, 0.013, 32));
+    for (const y of [0.0125, -0.0125]) { const d = new THREE.Mesh(disc, matReal('#2A1A14', 0.8)); d.position.y = y; ck.add(d); }
+    ck.add(new THREE.Mesh(cyl(0.05, 0.05, 0.013, 32), matReal('#FFFDF6', 0.6)));
+    const ring = geo('cookieRing', () => { const q = new THREE.TorusGeometry(0.035, 0.004, 4, 24); q.rotateX(PI / 2); return q; });
+    for (const y of [0.0195, -0.0195]) { const t = new THREE.Mesh(ring, matReal('#3A2620', 0.8)); t.position.y = y; ck.add(t); }
+  } else if (k === 'pearl') {
+    const pearls = (key, sd) => mergeGeo(key, () => { const rr = makeRng(sd), out = []; for (let i = 0; i < 6; i++) { const a = rr() * PI * 2, d = Math.sqrt(rr()) * 0.05, q = 0.01 + rr() * 0.006; out.push([sph(1, 12, 8), M4(Math.cos(a) * d, q, Math.sin(a) * d, q)]); } return out; });
+    add(pearls('pearlG', 21), GOLD); add(pearls('pearlW', 22), matReal('#FFF8EE', 0.15));
+  } else if (k === 'sprinkle') {
+    add(mergeGeo('sprG', () => {
+      const rr = makeRng(23), out = [], cap = new THREE.CapsuleGeometry(0.0055, 0.022, 3, 6);
+      for (let i = 0; i < 28; i++) { const a = rr() * PI * 2, d = Math.sqrt(rr()) * 0.1; out.push([cap, M4(Math.cos(a) * d, 0.006, Math.sin(a) * d, 1, 1, 1, PI / 2, 0, rr() * PI), SPR_COLS[i % SPR_COLS.length]]); }
+      return out;
+    }), matReal('#FFFFFF', 0.45, 0, { vertexColors: true }));
+  } else if (k === 'santa') {
+    add(sph(0.058, 18, 14), RED, 0, 0.045, 0).scale.set(1, 0.85, 1);
+    for (const y of [0.05, 0.028]) add(sph(0.008, 8, 6), WHITE, 0, y, 0.055);
+    add(sph(0.046, 18, 14), WHITE, 0, 0.1, 0).scale.set(1, 0.85, 1);
+    for (const sd of [-1, 1]) { add(sph(0.0055, 8, 6), DARK, sd * 0.016, 0.106, 0.04); add(sph(0.008, 8, 6), matReal('#FFAFC0', 0.6), sd * 0.026, 0.094, 0.036).scale.z = 0.4; }
+    add(geo('santaBrim', () => { const q = new THREE.TorusGeometry(0.043, 0.009, 8, 24); q.rotateX(PI / 2); return q; }), WHITE, 0, 0.125, 0);
+    const hat = add(cone(0.045, 0.08, 20), RED, 0, 0.165, 0); hat.rotation.z = 0.18;
+    add(sph(0.016, 10, 8), WHITE, -0.012, 0.203, 0);
+  } else if (k === 'snowman') {
+    const wh = matReal('#FFFFFF', 0.85);
+    add(sph(0.045, 16, 12), wh, 0, 0.04, 0); add(sph(0.033, 16, 12), wh, 0, 0.105, 0);
+    for (const sd of [-1, 1]) add(sph(0.0045, 8, 6), DARK, sd * 0.011, 0.113, 0.03);
+    for (const y of [0.05, 0.032]) add(sph(0.005, 8, 6), DARK, 0, y, 0.044);
+    add(cone(0.006, 0.025, 8), matReal('#FF8A3D', 0.5), 0, 0.105, 0.04).rotation.x = PI / 2;
+    add(geo('scarf', () => { const q = new THREE.TorusGeometry(0.03, 0.008, 8, 20); q.rotateX(PI / 2); return q; }), matReal('#E8414E', 0.7), 0, 0.08, 0);
+    add(cyl(0.024, 0.024, 0.004, 16), DARK, 0, 0.134, 0); add(cyl(0.016, 0.016, 0.026, 16), DARK, 0, 0.148, 0);
+  } else if (k === 'tree') {
+    const gr2 = matReal('#2E7D4F', 0.6);
+    add(cyl(0.008, 0.008, 0.02, 8), matReal('#7A4E2E', 0.8), 0, 0.01, 0);
+    for (const [q, h, y] of [[0.06, 0.07, 0.04], [0.048, 0.06, 0.085], [0.035, 0.05, 0.125]]) add(cone(q, h, 18), gr2, 0, y, 0);
+    add(starGeo(0.02, 0.009, 0.006), GOLD, 0, 0.165, 0);
+    for (const [x, y, z, c] of [[0.03, 0.045, 0.032, '#E8414E'], [-0.032, 0.05, 0.026, '#F2C94C'], [0.0, 0.09, 0.034, '#4AA8E8'], [-0.02, 0.105, 0.02, '#E8414E'], [0.022, 0.1, 0.02, '#F2C94C']]) add(sph(0.006, 8, 6), matReal(c, 0.15), x, y, z);
+  } else if (k === 'candycane') {
+    const cane = add(geo('caneG', () => new THREE.TubeGeometry(new THREE.CatmullRomCurve3([new V3(0, -0.02, 0), new V3(0, 0.1, 0), new V3(0.004, 0.135, 0), new V3(0.025, 0.155, 0), new V3(0.048, 0.145, 0), new V3(0.056, 0.12, 0)]), 40, 0.009, 10)),
+      texMat('cane', canvasMap('cane', 64, 64, (c, w) => stripes(c, w, '#FFFFFF', '#D9262E'), [10, 1]), 0.25));
+    cane.rotation.z = (r() - 0.5) * 0.4;
+  } else if (k === 'gingerbread') {
+    const gm = add(geo('ginger', () => {
+      const sh = new THREE.Shape(); sh.moveTo(-0.045, 0); sh.lineTo(-0.018, 0); sh.lineTo(0, 0.03); sh.lineTo(0.018, 0); sh.lineTo(0.045, 0); sh.lineTo(0.03, 0.055); sh.lineTo(0.06, 0.07);
+      sh.quadraticCurveTo(0.072, 0.085, 0.058, 0.093); sh.lineTo(0.024, 0.088); sh.absarc(0, 0.118, 0.03, -0.92, PI + 0.92, false);
+      sh.lineTo(-0.058, 0.093); sh.quadraticCurveTo(-0.072, 0.085, -0.06, 0.07); sh.lineTo(-0.03, 0.055); sh.closePath();
+      const q = new THREE.ExtrudeGeometry(sh, { depth: 0.01, bevelEnabled: true, bevelThickness: 0.004, bevelSize: 0.004, bevelSegments: 2, curveSegments: 10 }); q.translate(0, -0.012, -0.005); return q;
+    }), matReal('#C1773A', 0.8));
+    gm.rotation.x = -0.2;
+    const ic = matReal('#FFFFFF', 0.5);
+    for (const [x, y] of [[-0.01, 0.11], [0.01, 0.11], [0, 0.058], [0, 0.04]]) { const d = new THREE.Mesh(sph(0.0045, 8, 6), ic); d.position.set(x, y, 0.011); gm.add(d); }
+    const sm = new THREE.Mesh(tor(0.01, 0.002, PI, 10), ic); sm.position.set(0, 0.1, 0.011); sm.rotation.z = PI; gm.add(sm);
+    for (const sd of [-1, 1]) { const z = new THREE.Mesh(rbox(0.018, 0.004, 0.003, 0.0015), ic); z.position.set(sd * 0.048, 0.08, 0.011); z.rotation.z = sd * 0.4; gm.add(z); }
+  } else if (k === 'holly') {
+    const hl = geo('holly', () => {
+      const sh = new THREE.Shape(), N = 6; sh.moveTo(0, 0);
+      for (let i = 1; i <= N; i++) { const t = i / N; sh.quadraticCurveTo(0.012, (t - 0.5 / N) * 0.085, Math.sin(t * PI) * 0.024 + 0.002, t * 0.085); }
+      for (let i = N - 1; i >= 0; i--) { const t = i / N; sh.quadraticCurveTo(-0.012, (t + 0.5 / N) * 0.085, -(Math.sin(t * PI) * 0.024 + 0.002), t * 0.085); }
+      return new THREE.ExtrudeGeometry(sh, { depth: 0.002, bevelEnabled: true, bevelThickness: 0.0015, bevelSize: 0.0015, bevelSegments: 1, curveSegments: 4 });
+    });
+    for (const a of [-0.75, 0.75]) { const l = add(hl, matReal('#1F6B3A', 0.3), 0, 0.008, 0); l.rotation.set(-PI / 2 + 0.3, 0, a); }
+    for (const [x, z] of [[0, 0.012], [0.016, -0.004], [-0.015, -0.006]]) add(sph(0.013, 12, 10), matReal('#C8102E', 0.18), x, 0.018, z);
+  } else if (k === 'snow') {
+    add(mergeGeo('snowG', () => { const rr = makeRng(29), out = [], d = new THREE.CylinderGeometry(1, 1, 0.3, 8); for (let i = 0; i < 80; i++) { const a = rr() * PI * 2, dd = Math.pow(rr(), 0.7) * 0.12, q = 0.004 + rr() * 0.005; out.push([d, M4(Math.cos(a) * dd, 0.002, Math.sin(a) * dd, q, q, q)]); } return out; }), matReal('#FFFFFF', 0.9));
+  } else if (k === 'star') {
+    add(starGeo(0.055, 0.025, 0.018), GOLD, 0, 0.06, 0).rotation.x = -0.15;
+  } else if (k === 'candle') {
+    const cc = ['#FF8FB8', '#7EC4F5', '#FFD23F', '#8EDBB8'][Math.floor(r() * 4)];
+    add(cyl(0.014, 0.014, 0.2, 16), texMat('candle' + cc, canvasMap('candle' + cc, 64, 64, (c, w) => stripes(c, w, '#FFFFFF', cc), [2, 3]), 0.45), 0, 0.1, 0);
+    add(cyl(0.0025, 0.0025, 0.025, 4), DARK, 0, 0.212, 0);
+    const flame = grp(g, 0, 0.235, 0);
+    mesh(sph(0.022, 10, 8), new THREE.MeshBasicMaterial({ color: 0xFFB43C }), flame, 0, 0, 0).scale.y = 1.6;
+    mesh(sph(0.012, 8, 6), new THREE.MeshBasicMaterial({ color: 0xFFF4B0 }), flame, 0, -0.005, 0.006).scale.y = 1.4;
+    noRay(flame); flame.visible = false; g.userData.flame = flame;
+  } else if (k === 'flower') {
+    add(pipedGeo(0.05, 0.045, 5.5, 7, 0.3), matReal(['#FF9EBB', '#FFC4D6', '#FFFDF7', '#C9B6F2'][Math.floor(r() * 4)], 0.75));
+    mintLeaves(g, [[0.045, 0.01, -1.2, 0.4], [-0.045, 0.012, 1.2, 0.4]]);
+  } else if (k === 'drip') { // only a picture for the button: a little cake with a chocolate drip
+    add(cyl(0.07, 0.07, 0.07, 32), WHITE, 0, 0.035, 0);
+    const ch = matReal('#4A2617', 0.22); add(cyl(0.072, 0.072, 0.012, 32), ch, 0, 0.072, 0);
+    for (let i = 0; i < 10; i++) { const a = i / 10 * PI * 2, l = 0.015 + (i % 3) * 0.012; add(cyl(0.008, 0.008, l, 8), ch, Math.cos(a) * 0.071, 0.07 - l / 2, Math.sin(a) * 0.071); add(sph(0.009, 8, 6), ch, Math.cos(a) * 0.071, 0.07 - l, Math.sin(a) * 0.071); }
+  } else if (k === 'butterfly') {
+    const pal = [['#FFD6E6', '#FF7FAE'], ['#D6ECFF', '#6FB3F0'], ['#FFF2B8', '#F7B733'], ['#E6DAFF', '#9B7BE8']][Math.floor(r() * 4)];
+    const wm = texMat('wing' + pal[1], canvasMap('wing' + pal[1], 64, 64, (c, w) => {
+      const gr = c.createRadialGradient(4, 32, 2, 4, 32, 64); gr.addColorStop(0, pal[0]); gr.addColorStop(1, pal[1]); c.fillStyle = gr; c.fillRect(0, 0, w, w);
+      c.fillStyle = 'rgba(255,255,255,0.85)'; for (const [x, y, q] of [[42, 20, 5], [48, 38, 4], [30, 48, 3]]) { c.beginPath(); c.arc(x, y, q, 0, PI * 2); c.fill(); }
+    }), 0.5, { side: THREE.DoubleSide });
+    const wingU = geo('wingU', () => { const sh = new THREE.Shape(); sh.moveTo(0, 0); sh.bezierCurveTo(0.02, 0.06, 0.075, 0.06, 0.07, 0.02); sh.bezierCurveTo(0.068, 0.0, 0.03, -0.005, 0, 0); const q = new THREE.ShapeGeometry(sh, 10), uv = q.attributes.uv, ps = q.attributes.position; for (let i = 0; i < ps.count; i++) uv.setXY(i, ps.getX(i) / 0.075, ps.getY(i) / 0.06); return q; });
+    const wingL = geo('wingL', () => { const sh = new THREE.Shape(); sh.moveTo(0, 0); sh.bezierCurveTo(0.03, -0.005, 0.055, -0.02, 0.045, -0.045); sh.bezierCurveTo(0.03, -0.055, 0.005, -0.03, 0, 0); const q = new THREE.ShapeGeometry(sh, 10), uv = q.attributes.uv, ps = q.attributes.position; for (let i = 0; i < ps.count; i++) uv.setXY(i, ps.getX(i) / 0.055, (ps.getY(i) + 0.055) / 0.055); return q; });
+    const bf = grp(g, 0, 0.05, 0); bf.rotation.x = -0.35;
+    for (const sd of [-1, 1]) { const w = grp(bf); w.scale.x = sd; w.rotation.y = sd * 0.55; w.add(new THREE.Mesh(wingU, wm)); w.add(new THREE.Mesh(wingL, wm)); }
+    bf.add(new THREE.Mesh(geo('bfBody', () => new THREE.CapsuleGeometry(0.006, 0.05, 3, 8)), matReal('#5A3A3A', 0.5)));
+  } else if (k === 'crown') {
+    add(cyl(0.05, 0.05, 0.03, 32, true), matReal('#E9C25A', 0.25, 0.9, { side: THREE.DoubleSide }), 0, 0.015, 0);
+    for (let i = 0; i < 6; i++) { const a = i / 6 * PI * 2; add(cone(0.014, 0.04, 8), GOLD, Math.cos(a) * 0.046, 0.05, Math.sin(a) * 0.046); add(sph(0.007, 8, 6), matReal('#FFF8EE', 0.15), Math.cos(a) * 0.046, 0.073, Math.sin(a) * 0.046); }
+    [['#E8417A', 0], ['#4AA8E8', 2.1], ['#5ACB8A', 4.2]].forEach(([c, a]) => add(sph(0.009, 10, 8), matReal(c, 0.1), Math.cos(a) * 0.051, 0.015, Math.sin(a) * 0.051));
+  } else if (k === 'bow') {
+    const sat = matReal(['#FF8FB0', '#E8414E', '#8EC9F0'][Math.floor(r() * 3)], 0.3);
+    const loop = geo('bowLoop', () => { const q = new THREE.TorusGeometry(0.028, 0.009, 8, 20); q.scale(1.2, 0.8, 0.55); return q; });
+    const bw = grp(g, 0, 0.04, 0);
+    for (const sd of [-1, 1]) { const l = new THREE.Mesh(loop, sat); l.position.x = sd * 0.03; l.rotation.z = sd * 0.3; bw.add(l); const t = new THREE.Mesh(rbox(0.016, 0.05, 0.004, 0.002), sat); t.position.set(sd * 0.014, -0.03, 0); t.rotation.z = sd * 0.4; bw.add(t); }
+    bw.add(new THREE.Mesh(sph(0.012, 10, 8), sat));
   }
   return g;
 }
@@ -646,6 +905,61 @@ function buildOven() {
 }
 const CAKE_R = 0.45, CAKE_H = 0.4;
 const creamCanvas = {}, creamTex = {};
+let CAKE = null; // the cake's shape now: outline points, normals, sizes
+const SHAPE2D = {};
+/** The outline of a cake shape, seen from above: [x, z] points round it. */
+function shapePts(key, N = 120) {
+  const pts = [];
+  for (let i = 0; i < N; i++) {
+    const t = i / N * PI * 2; let x, z;
+    if (key === 'heart') { const hx = 16 * Math.pow(Math.sin(t), 3), hy = 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t); x = hx * 0.03; z = -(hy + 2.5) * 0.03; }
+    else if (key === 'square') { const c = Math.cos(t), sn = Math.sin(t), d = Math.pow(Math.pow(Math.abs(c), 6) + Math.pow(Math.abs(sn), 6), -1 / 6); x = c * d * 0.41; z = sn * d * 0.41; }
+    else if (key === 'flower') { const q = 0.42 + 0.045 * Math.cos(6 * t); x = Math.cos(t) * q; z = Math.sin(t) * q; }
+    else { x = Math.cos(t) * CAKE_R; z = Math.sin(t) * CAKE_R; }
+    pts.push([x, z]);
+  }
+  return pts;
+}
+function polyArea(P) { let a = 0; for (let i = 0; i < P.length; i++) { const [x1, z1] = P[i], [x2, z2] = P[(i + 1) % P.length]; a += x1 * z2 - x2 * z1; } return a / 2; }
+function pointInPoly(x, z, P) { let ins = false; for (let i = 0, j = P.length - 1; i < P.length; j = i++) { const [xi, zi] = P[i], [xj, zj] = P[j]; if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) ins = !ins; } return ins; }
+function outlineNormals(P) {
+  const sg = polyArea(P) > 0 ? 1 : -1;
+  return P.map((q, i) => { const A = P[(i - 1 + P.length) % P.length], B = P[(i + 1) % P.length]; let tx = B[0] - A[0], tz = B[1] - A[1]; const l = Math.hypot(tx, tz) || 1; tx /= l; tz /= l; return [tz * sg, -tx * sg]; });
+}
+function shapeOf(P) { const sh = new THREE.Shape(); P.forEach(([x, z], i) => i ? sh.lineTo(x, -z) : sh.moveTo(x, -z)); sh.closePath(); return sh; }
+/** A baked sponge: soft crumb holes and a golden crust, tinted by the recipe's colour. */
+function spongeMat(col) {
+  const map = canvasMap('crumb', 256, 256, (c, w, h) => {
+    const rr = makeRng(41); c.fillStyle = '#F4EEE6'; c.fillRect(0, 0, w, h);
+    for (let i = 0; i < 900; i++) { const x = rr() * w, y = rr() * h, q = 0.6 + rr() * 2.4; c.fillStyle = rr() < 0.7 ? 'rgba(150,110,70,0.28)' : 'rgba(255,255,255,0.5)'; c.beginPath(); c.ellipse(x, y, q, q * (0.6 + rr() * 0.6), rr() * 3, 0, PI * 2); c.fill(); }
+  }, [3, 3]);
+  return texMat('sponge' + col, map, 0.95, { color: col });
+}
+/** Rebuilds the sponge, the two cream surfaces and the piped borders for a shape. */
+function setCakeShape(key) {
+  const pts = shapePts(key), nrm = outlineNormals(pts), N = pts.length;
+  const off = pts.map(([x, z], i) => [x + nrm[i][0] * 0.014, z + nrm[i][1] * 0.014]);
+  let S = 0; for (const [x, z] of off) S = Math.max(S, Math.abs(x), Math.abs(z)); S += 0.01;
+  const cum = [0]; for (let i = 1; i <= N; i++) { const A = off[i - 1], B = off[i % N]; cum.push(cum[i - 1] + Math.hypot(B[0] - A[0], B[1] - A[1])); }
+  const len = cum[N];
+  const sg = new THREE.ExtrudeGeometry(shapeOf(pts), { depth: CAKE_H, bevelEnabled: false, curveSegments: 1 }); sg.rotateX(-PI / 2);
+  const tg = new THREE.ShapeGeometry(shapeOf(off)); tg.rotateX(-PI / 2);
+  { const q = tg.attributes.position, uv = tg.attributes.uv; for (let i = 0; i < q.count; i++) uv.setXY(i, (q.getX(i) + S) / (2 * S), (S - q.getZ(i)) / (2 * S)); }
+  const pos = [], nor = [], uvs = [], idx = [], top = CAKE_H + 0.012;
+  for (let i = 0; i <= N; i++) { const [x, z] = off[i % N], [nx, nz] = nrm[i % N]; for (const [y, v] of [[0, 0], [top, 1]]) { pos.push(x, y, z); nor.push(nx, 0, nz); uvs.push(cum[i] / len, v); } }
+  for (let i = 0; i < N; i++) { const A = i * 2; idx.push(A, A + 2, A + 1, A + 1, A + 2, A + 3); }
+  const bg = new THREE.BufferGeometry();
+  bg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); bg.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3)); bg.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2)); bg.setIndex(idx);
+  for (const [m, g] of [[sponge, sg], [creamTop, tg], [creamSide, bg]]) { m.geometry.dispose(); m.geometry = g; }
+  const at = (d) => { let i = 0; while (i < N - 1 && cum[i + 1] < d) i++; const k = clamp((d - cum[i]) / ((cum[i + 1] - cum[i]) || 1), 0, 1), A = off[i], B = off[(i + 1) % N]; return [lerp(A[0], B[0], k), lerp(A[1], B[1], k), nrm[i][0], nrm[i][1]]; };
+  const ring = (inset, y, sc, step) => () => { const out = []; for (let d = 0; d < len - step * 0.4; d += step) { const [x, z, nx, nz] = at(d); out.push([pipedGeo(0.032, 0.05, 1.6, 8, 0.1), M4(x - nx * inset, y, z - nz * inset, sc, sc, sc, 0, d * 9, 0)]); } return out; };
+  borderTop.geometry = mergeGeo('bTop' + key, ring(0.03, CAKE_H + 0.006, 1, 0.06));
+  borderBottom.geometry = mergeGeo('bBot' + key, ring(-0.012, 0, 1.15, 0.068));
+  const dripPts = []; for (let d = 0; d < len; d += 0.038) dripPts.push(at(d));
+  if (CAKE) CAKE.dripTop.dispose();
+  const dg = new THREE.ShapeGeometry(shapeOf(off.map(([x, z], i) => [x + nrm[i][0] * 0.004, z + nrm[i][1] * 0.004]))); dg.rotateX(-PI / 2);
+  CAKE = { key, pts, off, nrm, S, len, dripPts, dripTop: dg };
+}
 function buildTable() {
   const X = 2.6, Z = 0.9, g = grp(world, X, 0, Z);
   mesh(cyl(0.12, 0.2, 0.74, 14), '#E9C896', g, 0, 0.37, 0);
@@ -657,22 +971,18 @@ function buildTable() {
   outline(mesh(cyl(0.64, 0.6, 0.04, 40), '#E8F4FF', turn, 0, 0, 0), 1.02);
   mesh(tor(0.62, 0.02, PI * 2, 40), '#7EC4F5', turn, 0, 0.02, 0).rotation.x = PI / 2;
   cakeObj = grp(turn, 0, 0.02, 0);
-  sponge = mesh(cyl(CAKE_R, CAKE_R, CAKE_H, 40), mat('#EDB45A'), cakeObj, 0, CAKE_H / 2, 0);
+  sponge = mesh(new THREE.BufferGeometry(), matReal('#EDB45A', 0.9), cakeObj, 0, 0, 0);
   // the cream is painted into two pictures: the top disc and the side band
   creamCanvas.top = mk(256, 256); creamCanvas.side = mk(512, 128);
   creamTex.top = new THREE.CanvasTexture(creamCanvas.top); creamTex.side = new THREE.CanvasTexture(creamCanvas.side);
-  creamTop = mesh(circ(CAKE_R + 0.014, 48), new THREE.MeshToonMaterial({ map: creamTex.top, gradientMap: GRAD, alphaTest: 0.5 }), cakeObj, 0, CAKE_H + 0.006, 0);
-  creamTop.rotation.x = -PI / 2; creamTop.userData.cream = 'top';
-  creamSide = mesh(new THREE.CylinderGeometry(CAKE_R + 0.014, CAKE_R + 0.014, CAKE_H + 0.012, 64, 1, true), new THREE.MeshToonMaterial({ map: creamTex.side, gradientMap: GRAD, alphaTest: 0.5 }), cakeObj, 0, CAKE_H / 2 + 0.001, 0);
+  creamTop = mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial({ map: creamTex.top, alphaTest: 0.5, roughness: 0.6, envMap: getEnv(), envMapIntensity: 0.6 }), cakeObj, 0, CAKE_H + 0.006, 0);
+  creamTop.userData.cream = 'top';
+  creamSide = mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial({ map: creamTex.side, alphaTest: 0.5, roughness: 0.6, envMap: getEnv(), envMapIntensity: 0.6, side: THREE.DoubleSide }), cakeObj, 0, 0, 0);
   creamSide.userData.cream = 'side';
   toppingGroup = grp(cakeObj);
-  borderTop = grp(cakeObj); borderBottom = grp(cakeObj);
-  for (let i = 0; i < 28; i++) {
-    const a = i / 28 * PI * 2;
-    mesh(sph(0.042, 10, 8), '#FFFDF7', borderTop, Math.cos(a) * (CAKE_R - 0.02), CAKE_H + 0.02, Math.sin(a) * (CAKE_R - 0.02));
-    mesh(sph(0.045, 10, 8), '#FFFDF7', borderBottom, Math.cos(a) * (CAKE_R + 0.02), 0.03, Math.sin(a) * (CAKE_R + 0.02));
-  }
+  borderTop = mesh(new THREE.BufferGeometry(), matReal('#FFFDF7', 0.7), cakeObj); borderBottom = mesh(new THREE.BufferGeometry(), matReal('#FFFDF7', 0.7), cakeObj);
   noRay(borderTop); noRay(borderBottom);
+  setCakeShape('round');
   cakeObj.visible = false;
   // the spatula the finger holds while creaming
   spatula = grp(world);
@@ -691,7 +1001,7 @@ function buildTable() {
 // ---- Icons: the 3D models rendered once into small pictures for the HUD ---------------------
 const ICON = { ing: {}, top: {}, bear: null };
 function renderIcon(obj, size = 192, tilt = 0.5) {
-  const scn = new THREE.Scene();
+  const scn = new THREE.Scene(), big = size * 2; // drawn at twice the size and shrunk: smooth edges
   scn.add(new THREE.HemisphereLight(0xFFFFFF, 0xE8D8C8, 1.3));
   const l = new THREE.DirectionalLight(0xFFFFFF, 1.3); l.position.set(-2, 4, 5); scn.add(l);
   scn.add(obj);
@@ -699,20 +1009,21 @@ function renderIcon(obj, size = 192, tilt = 0.5) {
   const cam = new THREE.PerspectiveCamera(30, 1, 0.01, 50);
   const dir = new V3(0, tilt, 1).normalize();
   cam.position.copy(c).addScaledVector(dir, rad / Math.sin(15 * PI / 180) * 0.92); cam.lookAt(c);
-  const rt = new THREE.WebGLRenderTarget(size, size);
+  const rt = new THREE.WebGLRenderTarget(big, big, { samples: 4 });
   renderer.setRenderTarget(rt); renderer.setClearColor(0x000000, 0); renderer.clear(); renderer.render(scn, cam);
-  const px = new Uint8Array(size * size * 4); renderer.readRenderTargetPixels(rt, 0, 0, size, size, px);
+  const px = new Uint8Array(big * big * 4); renderer.readRenderTargetPixels(rt, 0, 0, big, big, px);
   renderer.setRenderTarget(null); renderer.setClearColor(BG, 1); rt.dispose();
-  const cv = mk(size, size), g = cv.getContext('2d'), im = g.createImageData(size, size);
-  for (let y = 0; y < size; y++) im.data.set(px.subarray((size - 1 - y) * size * 4, (size - y) * size * 4), y * size * 4);
-  g.putImageData(im, 0, 0);
+  const tmp = mk(big, big), tg = tmp.getContext('2d'), im = tg.createImageData(big, big);
+  for (let y = 0; y < big; y++) im.data.set(px.subarray((big - 1 - y) * big * 4, (big - y) * big * 4), y * big * 4);
+  tg.putImageData(im, 0, 0);
+  const cv = mk(size, size), g = cv.getContext('2d'); g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high'; g.drawImage(tmp, 0, 0, size, size);
   scn.remove(obj);
   return cv;
 }
 function makeIcons() {
   for (const k of Object.keys(INGR)) ICON.ing[k] = renderIcon(ingModel(k));
   const r = makeRng(7);
-  for (const k of TOPPINGS) ICON.top[k] = renderIcon(topModel(k, r), 160, k === 'sprinkle' ? 1.6 : 0.6);
+  for (const k of TOPPINGS) ICON.top[k] = renderIcon(topModel(k, r), 200, ['sprinkle', 'snow', 'pearl', 'mint', 'holly'].includes(k) ? 1.6 : 0.6);
   ICON.bear = renderIcon(makeBear(), 192, 0.15);
 }
 
@@ -1044,8 +1355,10 @@ const padC = () => ({ x: 200, y: H - 200, r: 150 });
 const handC = () => ({ x: W - 175, y: H - 175, r: 115 });
 const backBtn = () => ({ x: 30, y: H - 160, w: 130, h: 130 });
 const startBtn = () => ({ x: W / 2 - 170, y: H - 250, w: 340, h: 170 });
-const creamBtn = i => ({ x: W / 2 - 430 + i * 300, y: H - 250, w: 260, h: 220 });
-const topBtn = i => ({ x: W / 2 - 4 * 116 + i * 116 - 60, y: H - 136, w: 106, h: 106 });
+const creamBtn = i => ({ x: W / 2 - 3 * 200 + i * 200 + 10, y: H - 236, w: 180, h: 200 });
+const shapeBtn = i => ({ x: W / 2 - 2 * 230 + i * 230 + 15, y: H - 226, w: 200, h: 200 });
+const tabBtn = i => ({ x: 40 + i * 132, y: H - 236, w: 118, h: 86 });
+const topBtn = i => ({ x: 40 + i * 116, y: H - 136, w: 106, h: 106 });
 const doneC = () => ({ x: W - 110, y: H - 96, r: 78 });
 const rotBtn = s => ({ x: s < 0 ? 30 : W - 160, y: Math.round(H * 0.42), w: 130, h: 130 });
 const confirmBtn = i => ({ x: W / 2 - 230 + i * 260, y: H / 2 + 20, w: 200, h: 140 });
@@ -1125,7 +1438,7 @@ function freshRound() {
     carry: null, idle: 0, walkPh: 0, stepT: 0, introT: 0, cardPop: {}, near: null, pad: null,
     batter: { added: 0, phase: 'none', turns: 0, lastAng: null, whiskAng: 0, swishT: 0, auto: 0 },
     oven: { step: 'empty', t: 0, humT: 0 }, cream: { phase: 'none', color: null, cov: 0, last: null, smearT: 0, auto: 0 },
-    deco: { sel: 'strawberry', placed: [] }, party: { step: 'none', t: 0, at: 0 }, results: null, sticker: null,
+    deco: { sel: 'strawberry', placed: [], tab: 'fruit' }, party: { step: 'none', t: 0, at: 0 }, results: null, sticker: null,
   });
 }
 /** Puts the kitchen back the way it starts: doors shut, shelves stocked, bowl and pan empty, no cake. */
@@ -1142,7 +1455,7 @@ function resetKitchen() {
   whisk.position.copy(whisk.userData.home); whisk.rotation.set(0, 0, PI / 2); whisk.visible = true;
   knob.rotation.z = 0; ovenGlow.material.color.set(0x4A302A); ovenWindow.color.set(0x2A1E1E); ovenWindow.opacity = 0.55;
   cakeObj.visible = false; cakeObj.position.y = 0.02; turn.rotation.y = 0;
-  clearCream(); borderTop.visible = false; borderBottom.visible = false;
+  setCakeShape('round'); cakeObj.scale.setScalar(1); clearCream(); borderTop.visible = false; borderBottom.visible = false;
   while (toppingGroup.children.length) toppingGroup.remove(toppingGroup.children[0]);
   spatula.visible = false;
   chef.position.set(0, 0, 1.3); chef.rotation.y = PI; chef.visible = true;
@@ -1450,24 +1763,35 @@ function updateOven(dt) {
 function startTable() {
   state.mode = 'table'; chef.visible = false; state.carry = null;
   panObj.parent.remove(panObj); world.add(panObj); panObj.visible = false;
-  sponge.material = mat(state.recipe.sponge); cakeObj.visible = true; clearCream();
+  sponge.material = spongeMat(state.recipe.sponge); cakeObj.visible = true; clearCream();
   cakeObj.position.y = 0.8;
   blockTween(0.6, q => { cakeObj.position.y = 0.02 + (1 - easeOut(q)) * 0.8; }, () => SFX.plop());
+  state.cream.phase = 'shape';
+  speak(['shapePick']);
+  events.push({ type: 'table' });
+}
+/** The cake takes the shape the child picked, with a little pop. */
+function chooseShape(key) {
+  if (busy()) return;
+  setCakeShape(key); clearCream(); state.cake = key;
+  SFX.magic(); const bp = new V3(); cakeObj.getWorldPosition(bp); puff(bp.add(new V3(0, 0.3, 0)), 0xFFF4B0, 14, 0.8, 0.7, 0.05, 0.7);
+  cakeObj.scale.setScalar(0.01);
+  blockTween(0.45, q => cakeObj.scale.setScalar(Math.max(0.01, backOut(q))), () => cakeObj.scale.setScalar(1));
   state.cream.phase = 'pick';
   speak(state.order ? ['creamPick', 'want_cream_' + state.order.cream] : ['creamPick']);
-  events.push({ type: 'table' });
+  events.push({ type: 'shape', shape: key });
 }
 let covTop, covSide, covTopTotal = 0;
 function clearCream() {
   for (const k of ['top', 'side']) { const c = creamCanvas[k]; c.getContext('2d').clearRect(0, 0, c.width, c.height); creamTex[k].needsUpdate = true; }
   covTop = new Uint8Array(24 * 24); covSide = new Uint8Array(48 * 8); covTopTotal = 0;
-  for (let y = 0; y < 24; y++) for (let x = 0; x < 24; x++) { if (Math.hypot(x + 0.5 - 12, y + 0.5 - 12) < 11.5) covTopTotal++; else covTop[y * 24 + x] = 2; } // 2: outside the disc
+  for (let y = 0; y < 24; y++) for (let x = 0; x < 24; x++) { const X = (x + 0.5) / 24 * 2 * CAKE.S - CAKE.S, Z = (y + 0.5) / 24 * 2 * CAKE.S - CAKE.S; if (pointInPoly(X, Z, CAKE.off)) covTopTotal++; else covTop[y * 24 + x] = 2; } // 2: outside the cake's top
   if (state && state.cream) state.cream.cov = 0;
 }
 function chooseCream(key) {
   const C = state.cream; C.color = key; C.phase = 'spread'; C.last = null;
   const bc = key === 'white' ? '#FFFDF7' : shade(CREAMS[key], 0.94);
-  for (const m of [...borderTop.children, ...borderBottom.children]) m.material = mat(bc);
+  borderTop.material = borderBottom.material = matReal(bc, 0.7);
   SFX.pop(); bearJump();
   speak(['creamSpread']); events.push({ type: 'cream', color: key });
 }
@@ -1476,13 +1800,13 @@ function dab(which, u, v) {
   const c = creamCanvas[which], g = c.getContext('2d'), col = CREAMS[state.cream.color];
   const bw = tune.brush * CAKE_R * 2; // metres
   if (which === 'top') {
-    const x = u * 256, y = (1 - v) * 256, r = bw / (CAKE_R * 2) * 256;
+    const x = u * 256, y = (1 - v) * 256, r = bw / (CAKE.S * 2) * 256;
     g.fillStyle = col; g.beginPath(); g.arc(x, y, r, 0, PI * 2); g.fill();
     g.strokeStyle = 'rgba(255,255,255,0.35)'; g.lineWidth = r * 0.18; g.beginPath(); const a0 = rng() * 6; g.arc(x, y, r * 0.55, a0, a0 + 2); g.stroke();
     const cx = Math.floor(u * 24), cy = Math.floor((1 - v) * 24), cr = Math.ceil(r / 256 * 24);
     for (let yy = cy - cr; yy <= cy + cr; yy++) for (let xx = cx - cr; xx <= cx + cr; xx++) if (xx >= 0 && yy >= 0 && xx < 24 && yy < 24 && Math.hypot(xx - cx, yy - cy) <= cr && covTop[yy * 24 + xx] === 0) covTop[yy * 24 + xx] = 1;
   } else {
-    const circum = PI * 2 * CAKE_R, rx = bw / circum * 512, ry = bw / CAKE_H * 128 * 0.6;
+    const circum = CAKE.len, rx = bw / circum * 512, ry = bw / CAKE_H * 128 * 0.6;
     for (const off of [-512, 0, 512]) { const x = u * 512 + off, y = (1 - v) * 128; g.fillStyle = col; g.beginPath(); g.ellipse(x, y, rx, ry, 0, 0, PI * 2); g.fill(); g.strokeStyle = 'rgba(255,255,255,0.35)'; g.lineWidth = ry * 0.15; g.beginPath(); const a0 = rng() * 6; g.ellipse(x, y, rx * 0.6, ry * 0.5, 0, a0, a0 + 2); g.stroke(); }
     const cx = Math.floor(u * 48), cy = Math.floor((1 - v) * 8), crx = Math.ceil(rx / 512 * 48), cry = Math.max(1, Math.ceil(ry / 128 * 8));
     for (let yy = cy - cry; yy <= cy + cry; yy++) for (let xx = cx - crx; xx <= cx + crx; xx++) { const X = ((xx % 48) + 48) % 48; if (yy >= 0 && yy < 8) covSide[yy * 48 + X] = 1; }
@@ -1525,6 +1849,7 @@ function finishCream() {
     borderTop.visible = true; borderBottom.visible = true;
     const bp = new V3(); cakeObj.getWorldPosition(bp); puff(bp.add(new V3(0, 0.5, 0)), 0xFFF4B0, 14, 0.9, 0.8, 0.05, 0.8);
     C.phase = 'done'; state.deco.sel = state.order ? state.order.top : 'strawberry';
+    state.deco.tab = Object.keys(window.TOPPING_TABS).find(t => window.TOPPING_TABS[t].includes(state.deco.sel)) || 'fruit';
     speak(['creamDone', 'decorate']);
   });
 }
@@ -1546,8 +1871,9 @@ function updateTable(dt) {
 }
 /** Puts the chosen topping where the finger hit the cake (local point, outward normal). */
 function placeTopping(kind, lp, n) {
+  if (kind === 'drip') { addDrip(); return; }
   const UP = new V3(0, 1, 0);
-  if (kind === 'candle' && n.y < 0.5) { const a = Math.atan2(lp.z, lp.x); lp.set(Math.cos(a) * CAKE_R * 0.72, CAKE_H + 0.012, Math.sin(a) * CAKE_R * 0.72); n.set(0, 1, 0); }
+  if (kind === 'candle' && n.y < 0.5) { lp.set(lp.x * 0.6, CAKE_H + 0.012, lp.z * 0.6); n.set(0, 1, 0); }
   const t = topModel(kind, rng); t.position.copy(lp).addScaledVector(n, 0.004);
   t.quaternion.setFromUnitVectors(UP, n); t.rotateY(rng() * PI * 2);
   t.userData.kind = kind; t.userData.pop = 0; t.scale.setScalar(0.01);
@@ -1560,17 +1886,49 @@ function tapCakeTopping(p) {
   const hs = hits(p, [creamTop, creamSide, sponge]);
   if (!hs.length) return false;
   const h = hs[0], lp = cakeObj.worldToLocal(h.point.clone());
-  const n = h.object === creamTop || lp.y > CAKE_H - 0.01 ? new V3(0, 1, 0) : new V3(lp.x, 0, lp.z).normalize();
-  if (n.y > 0.5) lp.y = CAKE_H + 0.012; else { const r = CAKE_R + 0.014, a = Math.atan2(lp.z, lp.x); lp.x = Math.cos(a) * r; lp.z = Math.sin(a) * r; }
+  let n;
+  if (h.object === creamTop || lp.y > CAKE_H - 0.005) { n = new V3(0, 1, 0); lp.y = CAKE_H + 0.012; }
+  else {
+    n = h.face ? h.face.normal.clone() : new V3(lp.x, 0, lp.z); n.y = 0;
+    if (n.lengthSq() < 1e-6) n.set(lp.x, 0, lp.z);
+    n.normalize(); if (n.x * lp.x + n.z * lp.z < 0) n.negate();
+  }
   placeTopping(state.deco.sel, lp, n);
   return true;
 }
+/** A glossy drip poured over the top edge. Tapping it again changes its colour. */
+function addDrip() {
+  const old = toppingGroup.children.find(t => t.userData.kind === 'drip');
+  const cols = ['#4A2617', '#FF9EBB', '#FFF6E8', '#7FD3B8'], ci = old ? (old.userData.ci + 1) % cols.length : 0;
+  if (old) toppingGroup.remove(old);
+  const g = new THREE.Group(), m = matReal(cols[ci], 0.2), rr = makeRng(11 + ci);
+  g.userData = { kind: 'drip', ci, pop: 1 };
+  const top = new THREE.Mesh(CAKE.dripTop, m); top.position.y = CAKE_H + 0.016; g.add(top);
+  for (const [x, z, nx, nz] of CAKE.dripPts) {
+    const L = 0.03 + rr() * 0.13, w = 0.015 + rr() * 0.008, X = x + nx * 0.006, Z = z + nz * 0.006;
+    const d = new THREE.Mesh(cyl(1, 1, 1, 10), m); d.scale.set(w, L, w); d.position.set(X, CAKE_H + 0.014 - L / 2, Z); g.add(d);
+    const e = new THREE.Mesh(sph(1, 10, 8), m); e.scale.set(w * 1.15, w * 1.5, w * 1.15); e.position.set(X, CAKE_H + 0.014 - L, Z); g.add(e);
+    const rim = new THREE.Mesh(sph(1, 10, 8), m); rim.scale.set(0.024, 0.014, 0.024); rim.position.set(X, CAKE_H + 0.014, Z); g.add(rim);
+  }
+  noRay(g); toppingGroup.add(g); state.deco.placed.push('drip');
+  SFX.glug(); if (state.order && state.order.top === 'drip') bearJump();
+  events.push({ type: 'topping', kind: 'drip', count: state.deco.placed.length });
+}
+/** A spot on the top, well inside the edge, for the hand button's toppings. */
+function randomTopSpot() {
+  for (let i = 0; i < 40; i++) { const x = (rng() * 2 - 1) * 0.42, z = (rng() * 2 - 1) * 0.42; if (pointInPoly(x / 0.78, z / 0.78, CAKE.pts)) return new V3(x, CAKE_H + 0.012, z); }
+  return new V3(0, CAKE_H + 0.012, 0.05);
+}
 function tapTable(p) {
   const C = state.cream;
-  if (C.phase === 'pick') { Object.keys(CREAMS).forEach((k, i) => { if (inside(p, creamBtn(i))) chooseCream(k); }); return; }
+  if (C.phase === 'shape') { window.CAKE_SHAPES.forEach((k, i) => { if (inside(p, shapeBtn(i))) chooseShape(k); }); return; }
+  if (C.phase === 'pick') { if (busy()) return; Object.keys(CREAMS).forEach((k, i) => { if (inside(p, creamBtn(i))) chooseCream(k); }); return; }
   if (C.phase === 'spread') { ptr.kind = 'cream'; return; }
   if (C.phase !== 'done') return;
-  for (let i = 0; i < TOPPINGS.length; i++) if (inside(p, topBtn(i))) { state.deco.sel = TOPPINGS[i]; SFX.tap(); return; }
+  const tabs = Object.keys(window.TOPPING_TABS);
+  for (let i = 0; i < tabs.length; i++) if (inside(p, tabBtn(i))) { state.deco.tab = tabs[i]; state.deco.sel = window.TOPPING_TABS[tabs[i]][0]; SFX.tap(); return; }
+  const list = window.TOPPING_TABS[state.deco.tab];
+  for (let i = 0; i < list.length; i++) if (inside(p, topBtn(i))) { state.deco.sel = list[i]; SFX.tap(); if (list[i] === 'drip') addDrip(); return; }
   if (inCircle(p, doneC())) { if (state.deco.placed.length >= tune.minToppings) startParty(); else { SFX.boing(); speak(['decorate']); } return; }
   if (inside(p, rotBtn(-1))) { ptr.kind = 'rotL'; return; }
   if (inside(p, rotBtn(1))) { ptr.kind = 'rotR'; return; }
@@ -1578,13 +1936,14 @@ function tapTable(p) {
 }
 function tableAct() {
   const C = state.cream;
-  if (C.phase === 'pick') chooseCream(state.order ? state.order.cream : 'white');
+  if (C.phase === 'shape') chooseShape(window.CAKE_SHAPES[state.round % window.CAKE_SHAPES.length]);
+  else if (C.phase === 'pick') { if (!busy()) chooseCream(state.order ? state.order.cream : 'white'); }
   else if (C.phase === 'spread') C.auto += 30;
   else if (C.phase === 'done') {
     if (state.deco.placed.length >= tune.minToppings + 2) { startParty(); return; }
-    const a = rng() * PI * 2, d = Math.sqrt(rng()) * CAKE_R * 0.75;
-    placeTopping(state.deco.sel, new V3(Math.cos(a) * d, CAKE_H + 0.012, Math.sin(a) * d), new V3(0, 1, 0));
-    state.deco.sel = TOPPINGS[(TOPPINGS.indexOf(state.deco.sel) + 1) % TOPPINGS.length];
+    placeTopping(state.deco.sel, randomTopSpot(), new V3(0, 1, 0));
+    const list = window.TOPPING_TABS[state.deco.tab];
+    state.deco.sel = list[(list.indexOf(state.deco.sel) + 1) % list.length];
   }
 }
 
@@ -1907,28 +2266,49 @@ function drawCreamMeter() {
   starPath(x + w + 40, y + 28, 36, 16, state.t); fillStroke(k >= 1 ? '#FFD23F' : '#FFF0B0', 4, '#E8A800');
   drawCreamBowl(x - 56, y + 30, 70, col);
 }
+/** A cake shape drawn as a little 3D picture: the sponge side, then the cream top. */
+function drawShape2D(key, cx, cy, sz, spongeCol) {
+  const P = SHAPE2D[key] || (SHAPE2D[key] = shapePts(key, 72)), k = sz, sy = 0.58, depth = sz * 0.16;
+  const path = (dy) => { G.beginPath(); P.forEach(([x, z], i) => { const X = cx + x * k, Y = cy + z * k * sy + dy; i ? G.lineTo(X, Y) : G.moveTo(X, Y); }); G.closePath(); };
+  path(depth); fillStroke(spongeCol, 4);
+  for (let d = depth; d > 0; d -= 2) { path(d); G.fillStyle = spongeCol; G.fill(); }
+  path(depth * 0.45); G.fillStyle = 'rgba(255,253,247,0.9)'; G.fill();
+  path(0); fillStroke('#FFFDF7', 4);
+}
 function drawTableHUD() {
   const C = state.cream;
-  if (C.phase === 'pick') {
+  if (C.phase === 'shape') {
+    window.CAKE_SHAPES.forEach((k, i) => { const R = shapeBtn(i); G.save(); pulseAt(R, 1 + S(state.t * 4 + i) * 0.025); bigButton(R, '#FFF1E0'); drawShape2D(k, R.x + R.w / 2, R.y + R.h / 2 - 6, 140, state.recipe.sponge); G.restore(); });
+  } else if (C.phase === 'pick') {
     Object.keys(CREAMS).forEach((k, i) => {
-      const R = creamBtn(i); G.save(); if (state.order && state.order.cream === k) pulseAt(R, 1 + S(state.t * 5) * 0.03);
-      bigButton(R, '#FFF1E0'); drawCreamBowl(R.x + R.w / 2, R.y + R.h / 2 + 10, 170, CREAMS[k]); G.restore();
+      const R = creamBtn(i); G.save(); if (state.order && state.order.cream === k) pulseAt(R, 1 + S(state.t * 5) * 0.04);
+      bigButton(R, '#FFF1E0'); drawCreamBowl(R.x + R.w / 2, R.y + R.h / 2 + 10, 140, CREAMS[k]);
+      if (state.order && state.order.cream === k) { heartPath(R.x + R.w - 22, R.y + 24, 26); fillStroke('#FF6FA8', 3, '#FFFFFF'); }
+      G.restore();
     });
   } else if (C.phase === 'spread') {
     drawCreamMeter();
     if (!(ptr.on && ptr.kind === 'cream') && C.cov < 0.08) { // a finger showing the rub
-      const cp = new V3(); cakeObj.getWorldPosition(cp); const s = toScreen(cp.add(new V3(0, CAKE_H, 0)));
-      G.save(); G.translate(s.x + S(state.t * 3) * 110, s.y + 10); iconHand(0, 0, 80); G.restore();
+      const cp = new V3(); cakeObj.getWorldPosition(cp); const sp = toScreen(cp.add(new V3(0, CAKE_H, 0)));
+      G.save(); G.translate(sp.x + S(state.t * 3) * 110, sp.y + 10); iconHand(0, 0, 80); G.restore();
     }
   } else if (C.phase === 'done') {
-    TOPPINGS.forEach((k, i) => {
+    const TT = window.TOPPING_TABS, tabs = Object.keys(TT);
+    tabs.forEach((t, i) => {
+      const R = tabBtn(i), sel = state.deco.tab === t;
+      G.save(); if (sel) pulseAt(R, 1.06);
+      bigButton(R, sel ? '#FFD23F' : '#FFF6E8'); drawIcon(ICON.top[TT[t][0]], R.x + R.w / 2, R.y + R.h / 2 - 2, 78);
+      if (state.order && TT[t].includes(state.order.top)) { heartPath(R.x + R.w - 12, R.y + 14, 18); fillStroke('#FF6FA8', 3, '#FFFFFF'); }
+      G.restore();
+    });
+    TT[state.deco.tab].forEach((k, i) => {
       const R = topBtn(i), sel = state.deco.sel === k;
       G.save(); if (sel) pulseAt(R, 1.08);
-      bigButton(R, sel ? '#FFD23F' : '#FFF6E8'); drawIcon(ICON.top[k], R.x + R.w / 2, R.y + R.h / 2, 92);
+      bigButton(R, sel ? '#FFD23F' : '#FFFFFF'); drawIcon(ICON.top[k], R.x + R.w / 2, R.y + R.h / 2, 96);
       if (state.order && state.order.top === k) { heartPath(R.x + R.w - 14, R.y + 16, 20); fillStroke('#FF6FA8', 3, '#FFFFFF'); }
       G.restore();
     });
-    for (const s of [-1, 1]) { const R = rotBtn(s); bigButton(R, '#B48CF0'); iconTurn(R.x + R.w / 2, R.y + R.h / 2, 92, s); }
+    for (const sd of [-1, 1]) { const R = rotBtn(sd); bigButton(R, '#B48CF0'); iconTurn(R.x + R.w / 2, R.y + R.h / 2, 92, sd); }
     const D = doneC(), ready = state.deco.placed.length >= tune.minToppings, k = ready ? 1 + S(state.t * 6) * 0.06 : 1;
     G.save(); G.translate(D.x, D.y); G.scale(k, k);
     if (ready) ell(0, 0, D.r + 14, D.r + 14, 'rgba(255,230,120,0.55)');
@@ -2029,8 +2409,8 @@ function drawTitleHUD() {
 
 // ---- Figures: every model side by side with its name (?scene=figures) ----------------------------------
 const NAMES = {
-  ko: { chef: '요리사', bear: '곰돌이', flour: '밀가루', sugar: '설탕', cocoa: '코코아', noodles: '컵라면', potato: '감자', ketchup: '케첩', egg: '달걀', milk: '우유', butter: '버터', strawberry: '딸기', carrot: '당근', fish: '생선', broccoli: '브로콜리', t_strawberry: '딸기 토핑', t_blueberry: '블루베리', t_cherry: '체리', t_candle: '초', t_choco: '초콜릿', t_star: '별사탕', t_flower: '크림 꽃', t_sprinkle: '스프링클' },
-  en: { chef: 'Chef', bear: 'Bear', flour: 'Flour', sugar: 'Sugar', cocoa: 'Cocoa', noodles: 'Noodles', potato: 'Potato', ketchup: 'Ketchup', egg: 'Eggs', milk: 'Milk', butter: 'Butter', strawberry: 'Strawberries', carrot: 'Carrot', fish: 'Fish', broccoli: 'Broccoli', t_strawberry: 'Strawberry', t_blueberry: 'Blueberry', t_cherry: 'Cherry', t_candle: 'Candle', t_choco: 'Chocolate', t_star: 'Star candy', t_flower: 'Cream flower', t_sprinkle: 'Sprinkles' },
+  ko: { chef: '요리사', bear: '곰돌이', flour: '밀가루', sugar: '설탕', cocoa: '코코아', noodles: '컵라면', potato: '감자', ketchup: '케첩', egg: '달걀', milk: '우유', butter: '버터', strawberry: '딸기', carrot: '당근', fish: '생선', broccoli: '브로콜리', t_strawberry: '딸기', t_halfberry: '반쪽 딸기', t_blueberry: '블루베리', t_raspberry: '라즈베리', t_cherry: '체리', t_kiwi: '키위', t_orange: '오렌지', t_mint: '민트잎', t_macaron: '마카롱', t_meringue: '머랭', t_choco: '초콜릿', t_heartchoco: '하트 초콜릿', t_chocostick: '초코 막대', t_cookie: '초코 쿠키', t_pearl: '진주 설탕', t_sprinkle: '스프링클', t_santa: '딸기 산타', t_snowman: '눈사람', t_tree: '트리', t_candycane: '사탕 지팡이', t_gingerbread: '진저브레드', t_holly: '호랑가시', t_snow: '슈가 파우더', t_star: '금별', t_candle: '초', t_flower: '크림 장미', t_drip: '드립', t_butterfly: '나비', t_crown: '왕관', t_bow: '리본' },
+  en: { chef: 'Chef', bear: 'Bear', flour: 'Flour', sugar: 'Sugar', cocoa: 'Cocoa', noodles: 'Noodles', potato: 'Potato', ketchup: 'Ketchup', egg: 'Eggs', milk: 'Milk', butter: 'Butter', strawberry: 'Strawberries', carrot: 'Carrot', fish: 'Fish', broccoli: 'Broccoli', t_strawberry: 'Strawberry', t_halfberry: 'Half berry', t_blueberry: 'Blueberry', t_raspberry: 'Raspberry', t_cherry: 'Cherry', t_kiwi: 'Kiwi', t_orange: 'Orange', t_mint: 'Mint', t_macaron: 'Macaron', t_meringue: 'Meringue', t_choco: 'Chocolate', t_heartchoco: 'Heart choc', t_chocostick: 'Choc stick', t_cookie: 'Cookie', t_pearl: 'Sugar pearls', t_sprinkle: 'Sprinkles', t_santa: 'Berry Santa', t_snowman: 'Snowman', t_tree: 'Tree', t_candycane: 'Candy cane', t_gingerbread: 'Gingerbread', t_holly: 'Holly', t_snow: 'Sugar snow', t_star: 'Gold star', t_candle: 'Candle', t_flower: 'Cream rose', t_drip: 'Drip', t_butterfly: 'Butterfly', t_crown: 'Crown', t_bow: 'Bow' },
 };
 let figScene = null;
 const figList = [];
@@ -2041,7 +2421,7 @@ function buildFigures() {
   const add = (key, obj, x, z, s) => { obj.position.set(x, 0, z); obj.scale.setScalar(s); figScene.add(obj); figList.push({ key, obj }); };
   add('chef', makeChef(), -4.6, -0.6, 1.0); add('bear', makeBear(), -3.2, -0.6, 1.0);
   Object.keys(INGR).forEach((k, i) => add(k, ingModel(k), -1.9 + (i % 7) * 1.05, -2.0 + Math.floor(i / 7) * 1.7, 1.6));
-  TOPPINGS.forEach((k, i) => add('t_' + k, topModel(k, r), -4.4 + i * 1.15, 1.6, 2.6));
+  TOPPINGS.forEach((k, i) => add('t_' + k, topModel(k, r), -4.5 + (i % 10) * 0.88, 1.5 + Math.floor(i / 10) * 1.15, 2.4));
 }
 
 // ---- Scenes -------------------------------------------------------------------------------------
@@ -2053,7 +2433,7 @@ const scenes = {
     draw() {
       if (!figScene) buildFigures();
       const asp = W / H, k = Math.pow(clamp(1.78 / asp, 1, 1.45), 0.9);
-      camera.position.set(-0.6, 4.2 * k, 8.4 * k); camera.lookAt(-0.6, 0.2, 0.2);
+      camera.position.set(-0.6, 5.0 * k, 10.0 * k); camera.lookAt(-0.6, 0.2, 0.9);
       if (params.get('focus') === 'chars') { camera.position.set(-3.9, 1.25, 2.4); camera.lookAt(-3.9, 0.85, -0.6); } // a close look at the two friends (checks only)
       renderer.render(figScene, camera);
       for (const f of figList) { const s = toScreen(f.obj.position.clone().add(new V3(0, 0, 0.45))); text(NAMES[LANG][f.key], s.x, s.y + 16, 20, OUT, 'center', '#FFFFFF'); }
@@ -2119,13 +2499,17 @@ if (scene === 'play' && AT) {
   if (AT === 'oven') { baked(); state.carry = 'pan'; carryPan(); startOven(); finishTweens(); doors.oven.cur = 1; }
   if (AT === 'bake') { baked(); state.carry = 'pan'; carryPan(); startOven(); finishTweens(); panObj.position.set(3.2, 0.44, -3.62); panObj.scale.setScalar(1); doors.oven.target = 0; state.oven.step = 'bake'; state.oven.t = tune.bakeTime * 0.6; panSponge.visible = true; panBatter.visible = false; }
   const toTable = () => { baked(); state.carry = 'cake'; state.oven.step = 'done'; startTable(); finishTweens(); };
-  const creamed = () => { chooseCream(params.get('cream') || 'pink'); finishCream(); finishTweens(); };
+  const shaped = () => { chooseShape(params.get('shape') || 'round'); finishTweens(); };
+  const creamed = () => { shaped(); chooseCream(params.get('cream') || 'pink'); finishCream(); finishTweens(); };
   if (AT === 'table') toTable();
-  if (AT === 'cream') { toTable(); chooseCream(params.get('cream') || 'pink'); for (let i = 0; i < 60; i++) dab(i % 3 ? 'side' : 'top', (i * 0.137) % 1, i % 3 ? 0.2 + (i % 5) * 0.15 : 0.3 + (i % 4) * 0.12); state.cream.cov = coverage(); }
+  if (AT === 'pick') { toTable(); shaped(); }
+  if (AT === 'cream') { toTable(); shaped(); chooseCream(params.get('cream') || 'pink'); for (let i = 0; i < 60; i++) dab(i % 3 ? 'side' : 'top', (i * 0.137) % 1, i % 3 ? 0.2 + (i % 5) * 0.15 : 0.3 + (i % 4) * 0.12); state.cream.cov = coverage(); }
   if (AT === 'deco' || AT === 'party' || AT === 'results') {
     toTable(); creamed();
-    for (let i = 0; i < 9; i++) { const a = i / 9 * PI * 2, d = i % 2 ? 0.3 : 0.16; state.deco.sel = TOPPINGS[i % 7]; placeTopping(state.deco.sel, new V3(Math.cos(a) * d, CAKE_H + 0.012, Math.sin(a) * d), new V3(0, 1, 0)); }
-    for (let i = 0; i < 6; i++) { const a = i / 6 * PI * 2; placeTopping(i % 2 ? 'blueberry' : 'star', new V3(Math.cos(a) * (CAKE_R + 0.014), CAKE_H * 0.5, Math.sin(a) * (CAKE_R + 0.014)), new V3(Math.cos(a), 0, Math.sin(a))); }
+    const tops = (params.get('tops') || 'halfberry,macaron,raspberry,flower,kiwi,chocostick,strawberry,blueberry,santa').split(',');
+    tops.forEach((k, i) => { const a = i / tops.length * PI * 2, d = i % 2 ? 0.27 : 0.13, x = Math.cos(a) * d, z = Math.sin(a) * d; if (pointInPoly(x, z, CAKE.pts)) placeTopping(k, new V3(x, CAKE_H + 0.012, z), new V3(0, 1, 0)); });
+    const side = CAKE.dripPts; for (let i = 0; i < 8; i++) { const [x, z, nx, nz] = side[Math.floor(i / 8 * side.length)]; placeTopping(i % 2 ? 'pearl' : 'raspberry', new V3(x, CAKE_H * 0.45, z), new V3(nx, 0, nz)); }
+    if (params.get('drip')) addDrip();
     for (const t of toppingGroup.children) { t.userData.pop = 1; t.scale.setScalar(1); }
     state.deco.sel = 'strawberry';
   }

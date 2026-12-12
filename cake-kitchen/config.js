@@ -60,6 +60,15 @@ window.RECIPES = [
   { key: 'choco',      needs: ['flour', 'sugar', 'cocoa', 'egg', 'milk', 'butter'],      batter: '#9A6040', sponge: '#7A4A30', extra: ['potato', 'noodles', 'ketchup', 'carrot', 'fish', 'broccoli', 'strawberry'] },
 ];
 
-window.CREAMS = { white: '#FFFDF7', pink: '#FFC4D6', choco: '#A86E4E' };
-window.TOPPINGS = ['strawberry', 'blueberry', 'cherry', 'candle', 'choco', 'star', 'flower', 'sprinkle'];
+window.CREAMS = { white: '#FFFDF7', pink: '#FFC4D6', choco: '#A86E4E', mint: '#C8F0DC', lemon: '#FFF0A8', sky: '#CDE6FF' };
+// The cake shapes to pick from at the decorating table.
+window.CAKE_SHAPES = ['round', 'heart', 'square', 'flower'];
+// The toppings, in tabs. The first of each tab is the tab's picture.
+window.TOPPING_TABS = {
+  fruit:  ['strawberry', 'halfberry', 'blueberry', 'raspberry', 'cherry', 'kiwi', 'orange', 'mint'],
+  sweets: ['macaron', 'meringue', 'choco', 'heartchoco', 'chocostick', 'cookie', 'pearl', 'sprinkle'],
+  xmas:   ['santa', 'snowman', 'tree', 'candycane', 'gingerbread', 'holly', 'snow', 'star'],
+  party:  ['crown', 'candle', 'flower', 'drip', 'butterfly', 'bow'],
+};
+window.TOPPINGS = [].concat(...Object.values(window.TOPPING_TABS));
 window.ORDER_TOPPINGS = ['strawberry', 'blueberry', 'cherry', 'choco', 'star', 'flower'];
