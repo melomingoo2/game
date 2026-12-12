@@ -137,8 +137,8 @@ const BG = 0xFCE3C8;
 renderer.setClearColor(BG, 1);
 const world = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(40, 16 / 9, 0.1, 60);
-const hemi = new THREE.HemisphereLight(0xFFFFFF, 0xF0DCC8, 1.25); world.add(hemi);
-const sun = new THREE.DirectionalLight(0xFFF4E6, 1.35); sun.position.set(-4, 9, 7); world.add(sun);
+const hemi = new THREE.HemisphereLight(0xFFFFFF, 0xF6DCD0, 1.15); world.add(hemi);
+const sun = new THREE.DirectionalLight(0xFFF1E0, 1.2); sun.position.set(-4, 9, 7); world.add(sun);
 const candleLight = new THREE.PointLight(0xFFB050, 0, 6, 1.2); world.add(candleLight);
 
 function fit() { // fills the safe area at 4:3, 16:10 or 16:9
@@ -158,7 +158,7 @@ function fit() { // fills the safe area at 4:3, 16:10 or 16:9
 }
 
 // ---- 3D building blocks: toon materials, outlines, rounded boxes ----------------------------
-const GRAD = new THREE.DataTexture(new Uint8Array([120, 195, 255]), 3, 1, THREE.RedFormat);
+const GRAD = new THREE.DataTexture(new Uint8Array([165, 218, 255]), 3, 1, THREE.RedFormat);
 GRAD.minFilter = THREE.NearestFilter; GRAD.magFilter = THREE.NearestFilter; GRAD.needsUpdate = true;
 const MATS = {};
 /** A toon material, one per colour (and options). */
@@ -166,7 +166,7 @@ function mat(c, opts) {
   const key = c + (opts ? JSON.stringify(opts) : '');
   return MATS[key] || (MATS[key] = new THREE.MeshToonMaterial(Object.assign({ color: c, gradientMap: GRAD }, opts || {})));
 }
-const OUT = '#3B3F5C'; // outline colour of every figure, 2D and 3D
+const OUT = '#4A3550'; // outline colour of every figure, 2D and 3D
 const OUTLINE = new THREE.MeshBasicMaterial({ color: OUT, side: THREE.BackSide });
 const GEO = {};
 const geo = (k, f) => GEO[k] || (GEO[k] = f());
@@ -214,62 +214,112 @@ const SHADOW = new THREE.MeshBasicMaterial({ color: 0x5A3A2A, transparent: true,
 function blob(parent, r) { const m = mesh(circ(r, 24), SHADOW, parent, 0, 0.012, 0); m.rotation.x = -PI / 2; m.raycast = () => {}; return m; }
 
 // ---- Models: the chef, the bear, the ingredients, the toppings ------------------------------
-const SKIN = '#FFDDBF';
-/** The little chef: white jacket, pink apron, tall puffy hat. Faces +z. */
+const SKIN = '#FFE3CC';
+const SHINE = new THREE.MeshBasicMaterial({ color: 0xFFFFFF });
+/** A big shiny cartoon eye: a dark oval, a coloured glossy lower half and two white highlights. */
+function cuteEye(parent, x, y, z, r, iris = '#7A4E9A') {
+  const e = grp(parent, x, y, z);
+  e.rotation.set(-Math.atan2(y, z) * 0.8, Math.atan2(x, z), 0);
+  const b = mesh(sph(r, 18, 14), '#2A1D33', e); b.scale.set(1, 1.28, 0.5);
+  const ir = mesh(sph(r * 0.66, 14, 10), iris, e, 0, -r * 0.38, r * 0.2); ir.scale.set(1, 0.75, 0.45);
+  mesh(sph(r * 0.38, 12, 8), SHINE, e, r * 0.3, r * 0.44, r * 0.4);
+  mesh(sph(r * 0.17, 8, 6), SHINE, e, -r * 0.34, -r * 0.42, r * 0.4);
+  return e;
+}
+/** A small puffy heart, facing +z. */
+function heartGeo(s, d) {
+  return geo('heart' + [s, d], () => {
+    const h = new THREE.Shape();
+    h.moveTo(0, -s * 0.45);
+    h.bezierCurveTo(-s * 1.1, s * 0.25, -s * 0.45, s * 0.95, 0, s * 0.42);
+    h.bezierCurveTo(s * 0.45, s * 0.95, s * 1.1, s * 0.25, 0, -s * 0.45);
+    const g = new THREE.ExtrudeGeometry(h, { depth: d, bevelEnabled: true, bevelThickness: d * 0.5, bevelSize: d * 0.5, bevelSegments: 2, curveSegments: 8 });
+    g.translate(0, 0, -d / 2); return g;
+  });
+}
+/** Puts a little flattened blob on the head's surface, pointing out from its centre. */
+function onHead(head, R, ax, el, r, col, flat = 0.55, sx = 1.1, sy = 0.8) {
+  const d = new V3(Math.sin(ax) * Math.cos(el), Math.sin(el), Math.cos(ax) * Math.cos(el));
+  const m = mesh(sph(r, 14, 10), col, head, d.x * R, d.y * R, d.z * R);
+  m.quaternion.setFromUnitVectors(new V3(0, 0, 1), d); m.scale.set(sx, sy, flat);
+  return m;
+}
+/** The little chef: a big round head, shiny eyes, bangs, a puffy hat, pink apron and shoes. Faces +z. */
 function makeChef() {
   const g = new THREE.Group(), body = grp(g);
-  const leg = (x) => { const L = grp(body, x, 0.32, 0); outline(mesh(cyl(0.075, 0.07, 0.3, 12), '#4E6FB5', L, 0, -0.15, 0), 1.12); const f = outline(mesh(sph(0.09, 12, 8), '#6B4A36', L, 0, -0.29, 0.04), 1.1); f.scale.set(1, 0.6, 1.35); return L; };
-  const legL = leg(-0.12), legR = leg(0.12);
-  outline(mesh(cyl(0.27, 0.33, 0.5, 20), '#FFFFFF', body, 0, 0.55, 0), 1.06);
-  const apron = mesh(rbox(0.36, 0.34, 0.05, 0.02), '#FF9EB5', body, 0, 0.5, 0.3); apron.rotation.x = -0.12;
-  mesh(rbox(0.16, 0.08, 0.02, 0.01), '#FF7FA0', body, 0, 0.46, 0.33).rotation.x = -0.12;
-  for (const y of [0.66, 0.74]) mesh(sph(0.025, 8, 6), '#E8413B', body, 0.12, y, 0.27);
-  mesh(tor(0.21, 0.04, PI * 2, 20), '#E8413B', body, 0, 0.79, 0).rotation.x = PI / 2;
-  const head = outline(mesh(sph(0.34), SKIN, body, 0, 1.1, 0), 1.05);
-  const hair = mesh(geo('hair', () => new THREE.SphereGeometry(0.355, 18, 10, 0, PI * 2, 0, PI * 0.42)), '#6B4226', body, 0, 1.12, -0.03); hair.rotation.x = -0.45;
+  const leg = (x) => {
+    const L = grp(body, x, 0.24, 0);
+    outline(mesh(cyl(0.07, 0.065, 0.18, 12), '#6E8CE0', L, 0, -0.09, 0), 1.12);
+    const f = outline(mesh(sph(0.09, 14, 10), '#FF8FAE', L, 0, -0.2, 0.03), 1.1); f.scale.set(1, 0.65, 1.35);
+    return L;
+  };
+  const legL = leg(-0.11), legR = leg(0.11);
+  outline(mesh(sph(0.3, 22, 16), '#FFFFFF', body, 0, 0.44, 0), 1.05).scale.set(1, 1, 0.88);
+  mesh(sph(0.3, 22, 16), '#FFB8CC', body, 0, 0.4, 0.15).scale.set(0.78, 0.8, 0.45);
+  mesh(heartGeo(0.07, 0.025), '#FF5C86', body, 0, 0.38, 0.29);
+  for (const y of [0.56, 0.48]) mesh(sph(0.022, 8, 6), '#FFD23F', body, 0.15, y, 0.235);
+  mesh(tor(0.17, 0.035, PI * 2, 20), '#FF6B8A', body, 0, 0.72, 0).rotation.x = PI / 2;
+  outline(mesh(sph(0.05, 10, 8), '#FF6B8A', body, 0, 0.7, 0.17), 1.1);
+  const head = grp(body, 0, 1.06, 0), R = 0.42;
+  outline(mesh(sph(R, 30, 22), SKIN, head, 0, 0, 0), 1.04);
+  const hair = mesh(geo('hair2', () => new THREE.SphereGeometry(R + 0.022, 30, 16, 0, PI * 2, 0, PI * 0.56)), '#7A4A2A', head, 0, 0.01, -0.01); hair.rotation.x = -0.55;
+  for (const a of [-0.78, -0.4, 0, 0.4, 0.78]) onHead(head, R + 0.005, a, 0.66 - Math.abs(a) * 0.12, 0.13, '#7A4A2A', 0.5, 1.15, 0.85);
   for (const s of [-1, 1]) {
-    mesh(sph(0.048, 10, 8), '#2B2233', body, s * 0.12, 1.12, 0.31);
-    mesh(sph(0.016, 6, 4), '#FFFFFF', body, s * 0.12 + 0.015, 1.14, 0.355);
-    const ch = mesh(sph(0.06, 10, 8), '#FF9EAA', body, s * 0.2, 1.01, 0.27); ch.scale.z = 0.4;
+    mesh(sph(0.075, 10, 8), SKIN, head, s * 0.41, -0.04, 0).scale.set(0.55, 1, 0.9);
+    cuteEye(head, s * 0.15, -0.03, 0.375, 0.088, '#8A5A3A');
+    const br = mesh(rbox(0.085, 0.022, 0.02, 0.009), '#6B3E22', head, s * 0.15, 0.115, 0.385); br.rotation.z = -s * 0.18;
+    const ch = mesh(sph(0.075, 12, 8), '#FF9EB5', head, s * 0.26, -0.13, 0.3); ch.scale.set(1.15, 0.75, 0.3);
   }
-  const mouth = mesh(tor(0.05, 0.013, PI, 12), '#C2455A', body, 0, 1.0, 0.325); mouth.rotation.z = PI;
-  outline(mesh(cyl(0.25, 0.25, 0.18, 20), '#FFFFFF', body, 0, 1.44, 0), 1.06);
-  for (const [x, y, z, r] of [[0, 1.64, 0, 0.19], [-0.15, 1.58, 0.02, 0.15], [0.15, 1.58, 0.02, 0.15], [0, 1.6, -0.12, 0.15]]) outline(mesh(sph(r, 14, 10), '#FFFFFF', body, x, y, z), 1.06);
-  const arm = (x) => { const A = grp(body, x, 0.72, 0); outline(mesh(cyl(0.065, 0.06, 0.32, 10), '#FFFFFF', A, 0, -0.16, 0), 1.12); outline(mesh(sph(0.075, 10, 8), SKIN, A, 0, -0.34, 0), 1.1); return A; };
-  const armL = arm(-0.34), armR = arm(0.34);
-  const hold = grp(body, 0, 0.78, 0.5);
-  blob(g, 0.42);
-  g.userData = { body, legL, legR, armL, armR, hold, head };
+  mesh(sph(0.026, 8, 6), '#F7B494', head, 0, -0.08, 0.415);
+  const mouth = mesh(tor(0.048, 0.015, PI, 14), '#D9506A', head, 0, -0.15, 0.39); mouth.rotation.z = PI;
+  // the puffy chef hat, with a heart badge
+  outline(mesh(cyl(0.3, 0.31, 0.15, 24), '#FFFFFF', head, 0, 0.42, -0.02), 1.05);
+  for (const [x, y, z, r] of [[0, 0.68, -0.02, 0.23], [-0.18, 0.6, 0.02, 0.17], [0.18, 0.6, 0.02, 0.17], [0, 0.62, -0.17, 0.17], [0, 0.6, 0.13, 0.15]]) outline(mesh(sph(r, 16, 12), '#FFFFFF', head, x, y, z), 1.05);
+  mesh(heartGeo(0.06, 0.02), '#FF8FB8', head, 0, 0.42, 0.3);
+  const arm = (x) => {
+    const A = grp(body, x, 0.6, 0);
+    outline(mesh(sph(0.07, 12, 10), '#FFFFFF', A, 0, -0.1, 0), 1.1).scale.set(1, 1.55, 1);
+    outline(mesh(sph(0.075, 12, 8), SKIN, A, 0, -0.23, 0), 1.1);
+    return A;
+  };
+  const armL = arm(-0.3), armR = arm(0.3);
+  const hold = grp(body, 0, 0.6, 0.45);
+  blob(g, 0.4);
+  g.userData = { body, legL, legR, armL, armR, hold, head, eyes: head.children.filter(c => c.isGroup) };
   return g;
 }
-/** The birthday bear: round, brown, party hat. Faces +z. */
+/** The birthday bear: round and soft, shiny eyes, glossy nose, pink ears and paw pads, party hat. Faces +z. */
 function makeBear() {
   const g = new THREE.Group(), body = grp(g);
-  const BR = '#B9814F', LT = '#F1D3AE';
-  outline(mesh(sph(0.42), BR, body, 0, 0.45, 0), 1.05).scale.set(1, 1.05, 0.92);
-  mesh(sph(0.3), LT, body, 0, 0.42, 0.2).scale.set(1, 1.05, 0.62);
-  const head = grp(body, 0, 1.08, 0);
-  outline(mesh(sph(0.36), BR, head, 0, 0, 0), 1.05);
-  mesh(sph(0.15), LT, head, 0, -0.08, 0.28).scale.set(1.25, 0.85, 0.8);
-  mesh(sph(0.06, 10, 8), '#3B2A26', head, 0, -0.03, 0.4);
-  const m = mesh(tor(0.05, 0.013, PI, 12), '#3B2A26', head, 0, -0.13, 0.38); m.rotation.z = PI;
+  const BR = '#C98E5A', LT = '#F7E0C0', PK = '#FFB3BE';
+  outline(mesh(sph(0.4, 22, 16), BR, body, 0, 0.44, 0), 1.05).scale.set(1, 1.02, 0.9);
+  mesh(sph(0.27, 18, 14), LT, body, 0, 0.4, 0.25).scale.set(0.95, 1.0, 0.5);
+  mesh(heartGeo(0.07, 0.025), PK, body, 0, 0.42, 0.39);
+  const head = grp(body, 0, 1.04, 0), R = 0.42;
+  outline(mesh(sph(R, 30, 22), BR, head, 0, 0, 0), 1.04).scale.set(1.05, 0.95, 0.95);
+  mesh(sph(0.17, 16, 12), LT, head, 0, -0.11, 0.3).scale.set(1.25, 0.85, 0.75);
+  mesh(sph(0.065, 12, 10), '#3A2630', head, 0, -0.04, 0.43).scale.set(1.35, 0.9, 0.8);
+  mesh(sph(0.018, 6, 4), SHINE, head, 0.025, -0.02, 0.48);
+  const m = mesh(tor(0.05, 0.014, PI, 14), '#3A2630', head, 0, -0.15, 0.41); m.rotation.z = PI;
   for (const s of [-1, 1]) {
-    mesh(sph(0.045, 10, 8), '#2B2233', head, s * 0.13, 0.07, 0.31);
-    mesh(sph(0.015, 6, 4), '#FFFFFF', head, s * 0.13 + 0.015, 0.09, 0.35);
-    outline(mesh(sph(0.12), BR, head, s * 0.26, 0.29, -0.02), 1.08);
-    mesh(sph(0.07), '#F1A9A0', head, s * 0.26, 0.29, 0.05).scale.z = 0.5;
-    mesh(sph(0.06, 10, 8), '#FF9EAA', head, s * 0.22, -0.08, 0.27).scale.z = 0.4;
+    cuteEye(head, s * 0.16, 0.06, 0.36, 0.078, '#6A4A3A');
+    outline(mesh(sph(0.13, 14, 10), BR, head, s * 0.31, 0.31, -0.03), 1.08);
+    mesh(sph(0.078, 12, 8), PK, head, s * 0.31, 0.31, 0.09).scale.z = 0.45;
+    const ch = mesh(sph(0.07, 12, 8), '#FF9EB5', head, s * 0.28, -0.1, 0.29); ch.scale.set(1.15, 0.75, 0.3);
   }
-  const hat = grp(head, 0.05, 0.42, -0.02); hat.rotation.z = -0.2;
-  outline(mesh(cone(0.16, 0.36, 16), '#7EC4F5', hat, 0, 0.12, 0), 1.06);
+  const hat = grp(head, 0.06, 0.42, -0.02); hat.rotation.z = -0.22;
+  outline(mesh(cone(0.16, 0.36, 18), '#8FD0FA', hat, 0, 0.12, 0), 1.06);
   mesh(tor(0.145, 0.03, PI * 2, 18), '#FF8FB8', hat, 0, -0.04, 0).rotation.x = PI / 2;
   mesh(tor(0.085, 0.025, PI * 2, 14), '#FFD23F', hat, 0, 0.12, 0).rotation.x = PI / 2;
   outline(mesh(sph(0.06, 10, 8), '#FFD23F', hat, 0, 0.31, 0), 1.1);
-  const arm = (s) => { const A = grp(body, s * 0.38, 0.66, 0.05); const a = outline(mesh(sph(0.13), BR, A, 0, -0.14, 0), 1.08); a.scale.set(1, 1.5, 1); return A; };
+  const arm = (s) => { const A = grp(body, s * 0.36, 0.62, 0.05); outline(mesh(sph(0.12, 14, 10), BR, A, 0, -0.13, 0), 1.08).scale.set(1, 1.5, 1); return A; };
   const armL = arm(-1), armR = arm(1);
-  for (const s of [-1, 1]) outline(mesh(sph(0.16), BR, body, s * 0.2, 0.1, 0.22), 1.08).scale.set(1, 0.8, 1.3);
+  for (const s of [-1, 1]) {
+    outline(mesh(sph(0.15, 14, 10), BR, body, s * 0.2, 0.1, 0.2), 1.08).scale.set(1, 0.8, 1.3);
+    mesh(sph(0.075, 12, 8), PK, body, s * 0.2, 0.1, 0.39).scale.set(1, 0.9, 0.3);
+  }
   blob(g, 0.5);
-  g.userData = { body, head, armL, armR };
+  g.userData = { body, head, armL, armR, eyes: head.children.filter(c => c.isGroup && c !== hat) };
   return g;
 }
 function strawberryModel(parent, x = 0, y = 0, z = 0, s = 1) {
@@ -402,7 +452,7 @@ function addDoor(key, piv, mk1, axis, sign, max) {
 function buildKitchen() {
   // floor: a checked tile diorama with a thick front edge
   const fc = mk(128, 128), fg = fc.getContext('2d');
-  fg.fillStyle = '#FFF4E4'; fg.fillRect(0, 0, 128, 128); fg.fillStyle = '#FFD7C0'; fg.fillRect(0, 0, 64, 64); fg.fillRect(64, 64, 64, 64);
+  fg.fillStyle = '#FFF8EE'; fg.fillRect(0, 0, 128, 128); fg.fillStyle = '#FFDCCB'; fg.fillRect(0, 0, 64, 64); fg.fillRect(64, 64, 64, 64);
   fg.strokeStyle = 'rgba(200,150,120,0.35)'; fg.lineWidth = 2; fg.strokeRect(0, 0, 128, 128); fg.beginPath(); fg.moveTo(64, 0); fg.lineTo(64, 128); fg.moveTo(0, 64); fg.lineTo(128, 64); fg.stroke();
   const floor = mesh(new THREE.PlaneGeometry(12, 7.8), new THREE.MeshToonMaterial({ map: canvasTex(fc, 6, 3.9), gradientMap: GRAD }), world, 0, 0, -0.3);
   floor.rotation.x = -PI / 2;
@@ -439,6 +489,20 @@ function buildKitchen() {
     const x = -5.5 + i * 0.44, y = 3.55 - 0.18 * Math.sin((i % 13) / 12 * PI);
     mesh(flagGeo, mat(flagCols[i % 5], { side: THREE.DoubleSide }), world, x, y, -4.13);
   }
+  // fairy lights along the bunting, and little pots hanging on a rail by the fridge
+  const bulbCols = [0xFFE48A, 0xFFB3C8, 0xBFE6FF, 0xC8F5D8];
+  for (let i = 0; i < 25; i++) {
+    const x = -5.28 + i * 0.44, y = 3.62 - 0.18 * Math.sin(((i + 0.5) % 13) / 12 * PI);
+    mesh(sph(0.045, 8, 6), new THREE.MeshBasicMaterial({ color: bulbCols[i % 4] }), world, x, y, -4.1);
+  }
+  const rail = grp(world, -0.78, 2.15, -4.12);
+  const rr1 = mesh(cyl(0.02, 0.02, 0.8, 8), '#E9C896', rail, 0, 0, 0.05); rr1.rotation.z = PI / 2;
+  [[-0.27, '#FF9EB5', 0.13], [0.02, '#9EDCF5', 0.1], [0.28, '#FFD23F', 0.08]].forEach(([x, c, r]) => {
+    mesh(cyl(0.006, 0.006, 0.16, 4), '#C7CDD6', rail, x, -0.08, 0.06);
+    const pot = mesh(sph(r, 16, 10, ), c, rail, x, -0.2 - r * 0.6, 0.08); pot.scale.set(1, 0.8, 0.45);
+    mesh(tor(r * 0.95, 0.012, PI * 2, 16), '#FFFFFF', rail, x, -0.2 - r * 0.6, 0.13);
+  });
+  mesh(heartGeo(0.09, 0.03), '#FF8FB8', rail, 0.02, 0.22, 0.06);
   // a wall clock and a shelf with jars
   const clk = grp(world, -5.9, 2.5, -1.4); clk.rotation.y = PI / 2;
   outline(mesh(cyl(0.36, 0.36, 0.06, 28), '#FFFFFF', clk, 0, 0, 0.03), 1.06).rotation.x = PI / 2;
@@ -1078,7 +1142,7 @@ function resetKitchen() {
   while (toppingGroup.children.length) toppingGroup.remove(toppingGroup.children[0]);
   spatula.visible = false;
   chef.position.set(0, 0, 1.3); chef.rotation.y = PI; chef.visible = true;
-  hemi.intensity = 1.25; sun.intensity = 1.35; candleLight.intensity = 0;
+  hemi.intensity = 1.15; sun.intensity = 1.2; candleLight.intensity = 0;
 }
 function stockShelves() {
   for (const st of ['pantry', 'fridge']) {
@@ -1537,7 +1601,7 @@ function startParty() {
 function updateParty(dt) {
   const P = state.party; P.t += dt;
   const dim = P.step === 'show' || P.step === 'song' || P.step === 'blow';
-  hemi.intensity = lerp(hemi.intensity, dim ? 0.45 : 1.25, damp(dt, 3)); sun.intensity = lerp(sun.intensity, dim ? 0.35 : 1.35, damp(dt, 3));
+  hemi.intensity = lerp(hemi.intensity, dim ? 0.72 : 1.15, damp(dt, 3)); sun.intensity = lerp(sun.intensity, dim ? 0.5 : 1.2, damp(dt, 3));
   const cp = new V3(); cakeObj.getWorldPosition(cp); candleLight.position.copy(cp).add(new V3(0, 0.9, 0));
   candleLight.intensity = lerp(candleLight.intensity, dim ? 2.2 + S(P.t * 13) * 0.3 : 0, damp(dt, 4));
   for (const t of toppingGroup.children) if (t.userData.flame && t.userData.flame.visible) t.userData.flame.scale.set(1, 1 + S(P.t * 17 + t.position.x * 20) * 0.15, 1);
@@ -1575,7 +1639,7 @@ function cakePhoto() { // a picture of the finished cake, taken with its own cam
   g.putImageData(im, 0, 0); return cv;
 }
 function showResults() {
-  hemi.intensity = 1.25; sun.intensity = 1.35; candleLight.intensity = 0;
+  hemi.intensity = 1.15; sun.intensity = 1.2; candleLight.intensity = 0;
   state.results = { t: 0, heart: orderMet(), photo: cakePhoto() };
   speak(['again']); events.push({ type: 'results', heart: state.results.heart });
 }
@@ -1590,8 +1654,8 @@ function goHome() {
 function toTitle() {
   scene = 'title'; state.confirm = false; state.results = null; state.t = 0;
   for (const k in doors) doors[k].target = 0;
-  chef.visible = true; chef.position.set(0, 0, 1.3); chef.rotation.y = 0; spatula.visible = false;
-  hemi.intensity = 1.25; sun.intensity = 1.35; candleLight.intensity = 0;
+  chef.visible = true; chef.position.set(-2.3, 0, 1.6); chef.rotation.y = 0.35; spatula.visible = false;
+  hemi.intensity = 1.15; sun.intensity = 1.2; candleLight.intensity = 0;
   speak(['title']);
 }
 function startGame() { SFX.tap(); startRound(); }
@@ -1695,6 +1759,11 @@ function updateWorld(dt) {
     const a = (d.target > 0 ? backOut(d.cur) : ease(d.cur)) * d.max;
     for (const p of d.pivots) p.g.rotation[p.axis] = p.sign * a;
   }
+  // blinking: both friends close their eyes for a moment every few seconds
+  const blinkK = (t0) => ((state.t + t0) % 3.6) < 0.12 ? 0.12 : 1;
+  for (const e of chef.userData.eyes) e.scale.y = blinkK(0.9);
+  for (const e of bear.userData.eyes) e.scale.y = blinkK(2.3);
+  chef.userData.head.rotation.z = S(state.t * 2.2) * 0.05;
   // bear: breathes, bobs while talking, hops when happy
   const u = bear.userData; bearHop = Math.max(0, bearHop - dt);
   const talking = state.mode === 'intro' || (state.party && state.party.step === 'song');
@@ -1981,6 +2050,7 @@ const scenes = {
       if (!figScene) buildFigures();
       const asp = W / H, k = Math.pow(clamp(1.78 / asp, 1, 1.45), 0.9);
       camera.position.set(-0.6, 4.2 * k, 8.4 * k); camera.lookAt(-0.6, 0.2, 0.2);
+      if (params.get('focus') === 'chars') { camera.position.set(-3.9, 1.25, 2.4); camera.lookAt(-3.9, 0.85, -0.6); } // a close look at the two friends (checks only)
       renderer.render(figScene, camera);
       for (const f of figList) { const s = toScreen(f.obj.position.clone().add(new V3(0, 0, 0.45))); text(NAMES[LANG][f.key], s.x, s.y + 16, 20, OUT, 'center', '#FFFFFF'); }
       [ICON.ing.flour, ICON.top.candle, ICON.bear].forEach((cv, i) => drawIcon(cv, 70 + i * 100, H - 70, 90));
@@ -2028,7 +2098,7 @@ addEventListener('resize', fit);
 reset(); fit();
 buildKitchen(); makeIcons();
 freshRound(); resetKitchen();
-chef.rotation.y = 0;
+chef.position.set(-2.3, 0, 1.6); chef.rotation.y = 0.35; // on the title, beside the start button
 scene = params.get('scene') || 'title';
 if (scene === 'play') { startRound(); skipIntro(); }
 // ?at=shelf|mix|whisk|carry|oven|bake|table|cream|deco|party|results: jump into a step with everything before it done (for looking at it)
