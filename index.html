@@ -245,6 +245,12 @@ setLang(lang);
   btn.addEventListener('pointerup', e => { e.stopPropagation(); isOn() ? off() : on(); });
   d.addEventListener('pointerup', () => { if (!isOn()) on(); }, { once: true }); // pointerup: a touch is a gesture when it ends
 })();
+// Offline: once opened here, the hub and every game opened play without the internet (sw.js).
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+  // then save every game in the background, so all of them play offline after this one visit
+  navigator.serviceWorker.ready.then(r => r.active && r.active.postMessage({ type: 'refresh' })).catch(() => {});
+}
 </script>
 </body>
 </html>
