@@ -1,0 +1,2069 @@
+<!doctype html>
+<!-- PROTOTYPE - NOT FOR PRODUCTION -->
+<!-- Question: 만 6세가 3D 주방을 직접 걸어다니며 재료를 모으고 굽고 꾸미는 케이크 만들기를 끝까지 즐기는가? -->
+<!-- Date: 2026-12-12 -->
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#FCE3C8">
+<meta name="title-en" content="Cake Kitchen">
+<title>케이크 만들기</title>
+<style>
+  html, body {
+    margin: 0; height: 100%; background: #FCE3C8; overflow: hidden;
+    touch-action: none; user-select: none; -webkit-user-select: none;
+    -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
+    overscroll-behavior: none;
+  }
+  #wrap {
+    position: fixed;
+    top: env(safe-area-inset-top, 0px); bottom: env(safe-area-inset-bottom, 0px);
+    left: env(safe-area-inset-left, 0px); right: env(safe-area-inset-right, 0px);
+    display: flex; align-items: center; justify-content: center;
+  }
+  #stage { position: relative; }
+  #stage canvas { position: absolute; left: 0; top: 0; display: block; touch-action: none; }
+  #loading {
+    position: fixed; inset: 0; z-index: 8; background: #FCE3C8;
+    display: flex; align-items: center; justify-content: center;
+  }
+  #loading svg { animation: bob 0.6s ease-in-out infinite alternate; }
+  @keyframes bob { from { transform: translateY(0); } to { transform: translateY(-18px); } }
+  #rotate {
+    display: none; position: fixed; inset: 0; z-index: 10; background: #FCE3C8;
+    flex-direction: column; align-items: center; justify-content: center; gap: 24px;
+    font: bold 40px "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif; color: #3B3F5C;
+  }
+  @media (orientation: portrait) { #rotate { display: flex; } }
+  @media (orientation: portrait) and (max-width: 540px) { #rotate { font-size: 28px; } #rotate svg { width: 160px; height: 130px; } }
+</style>
+</head>
+<body>
+<div id="wrap"><div id="stage"><canvas id="view"></canvas><canvas id="game"></canvas></div></div>
+<div id="loading">
+  <svg width="200" height="200" viewBox="0 0 200 200" aria-hidden="true">
+    <ellipse cx="100" cy="170" rx="80" ry="14" fill="#E8C4A0"/>
+    <rect x="40" y="90" width="120" height="74" rx="14" fill="#EDB45A" stroke="#3B3F5C" stroke-width="6"/>
+    <path d="M40 104 q0 -22 60 -22 q60 0 60 22 v10 q-10 14 -20 0 q-10 14 -20 0 q-10 14 -20 0 q-10 14 -20 0 q-10 14 -20 0 q-10 14 -20 0 z" fill="#FFFDF7" stroke="#3B3F5C" stroke-width="6" stroke-linejoin="round"/>
+    <rect x="94" y="46" width="12" height="36" rx="4" fill="#FF8FB8" stroke="#3B3F5C" stroke-width="5"/>
+    <path d="M100 20 q12 14 0 24 q-12 -10 0 -24 z" fill="#FFB43C" stroke="#3B3F5C" stroke-width="4"/>
+  </svg>
+</div>
+<div id="rotate">
+  <svg width="220" height="180" viewBox="0 0 220 180" aria-hidden="true">
+    <rect x="70" y="10" width="80" height="140" rx="14" fill="#fff" stroke="#3B3F5C" stroke-width="6" opacity="0.45"/>
+    <rect x="40" y="60" width="140" height="80" rx="14" fill="#FF8FB8" stroke="#3B3F5C" stroke-width="6"/>
+    <path d="M160 30 q40 10 36 50" fill="none" stroke="#3B3F5C" stroke-width="6" stroke-linecap="round"/>
+    <path d="M184 70 l12 12 l10 -16" fill="none" stroke="#3B3F5C" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+  <div>가로로 돌려 주세요</div>
+</div>
+<script>
+// Language for the whole six-year service: picked on the hub and kept in localStorage
+// ('six-year.lang'); ?lang=ko or ?lang=en in the address picks it too, and is kept.
+window.LANG = (function () {
+  var q = new URLSearchParams(location.search).get('lang'), l = null;
+  try { if (q === 'ko' || q === 'en') localStorage.setItem('six-year.lang', q); l = localStorage.getItem('six-year.lang'); } catch (e) { l = q; }
+  return l === 'en' ? 'en' : 'ko';
+})();
+document.documentElement.lang = window.LANG;
+</script>
+<script src="vendor/three.js"></script>
+<script src="config.js"></script>
+<script src="reward.js"></script>
+<script>document.write('<script src="' + (window.LANG === 'en' ? 'voice.en.js' : 'voice.js') + '"><\/script>');</script>
+<script>
+'use strict';
+// 케이크 만들기 (Cake Kitchen): a ~6-year-old walks a little chef round a 3D toy kitchen with a big
+// on-screen arrow pad, opens the pantry and the fridge with the hand button, takes out what the
+// recipe card shows, mixes the batter by turning the whisk round with a finger, bakes it in the
+// oven (open the door, put it in, close it, turn the dial, ding), spreads the cream by rubbing the
+// cake as the turntable spins, puts toppings on, and the bear has a birthday party. One cake = one
+// sticker. Nothing is ever lost: a wrong pick bounces back and the oven never burns.
+const LANG = window.LANG; // 'ko' or 'en'
+if (LANG === 'en') document.querySelector('#rotate div').textContent = 'Please turn sideways';
+
+// ---- Built to be checked ----------------------------------------------------------------
+const params = new URLSearchParams(location.search);
+const tune = new Proxy({}, { get: (_, k) => CONFIG[k].value }); // live: tune.walkSpeed is CONFIG.walkSpeed.value
+const STEP = 1 / 60;            // simulation step in seconds; motion is per second, never per frame
+let W = 1280, H = 720;          // logical HUD size: W fixed, H follows the screen (720 at 16:9, 800 at 16:10, 960 at 4:3)
+const FONT = '"Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif';
+const HUB_URL = '../index.html'; // the hub page: six-year/index.html, one folder up from six-year/<name>/
+const SAVE_KEY = 'cake-kitchen.v1';
+const GAME_ID = 'cake-kitchen'; // this game's name for the shared sticker-board reward (reward.js)
+const clock = window.GAME_CLOCK || { now: () => performance.now() / 1000 }; // a check may inject one
+const CHECKED = !!(window.GAME_CLOCK || navigator.webdriver); // a check: fresh save so runs repeat
+const CHEAP = params.get('render') === 'cheap'; // a headless shot or check: 3D draws cheap; players never see it
+let seed;
+function rng() { // mulberry32; every gameplay random call reads this, never Math.random
+  seed = (seed + 0x6D2B79F5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), seed | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+/** A separate seeded generator, so the models look the same every time. */
+function makeRng(s) {
+  return () => { s = (s + 0x6D2B79F5) | 0; let t = Math.imul(s ^ (s >>> 15), s | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, k) => a + (b - a) * k;
+const ease = k => k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+const easeOut = k => 1 - Math.pow(1 - k, 3);
+const backOut = k => { const c = 1.9; return 1 + (c + 1) * Math.pow(k - 1, 3) + c * Math.pow(k - 1, 2); };
+const damp = (dt, rate) => 1 - Math.exp(-rate * dt);
+const S = Math.sin, PI = Math.PI;
+const events = []; // window.game.events: anything the game wants a run to see
+const INGR = window.INGREDIENTS, RECIPES = window.RECIPES, CREAMS = window.CREAMS;
+const TOPPINGS = window.TOPPINGS, ORDER_TOPPINGS = window.ORDER_TOPPINGS;
+const mk = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+
+// ---- 3D: renderer, camera, lights ---------------------------------------------------------
+THREE.ColorManagement.enabled = false; // colours are used as written, on screen and in the icons
+const V3 = THREE.Vector3;
+const view = document.getElementById('view');
+const hud = document.getElementById('game');
+const ctx = hud.getContext('2d');
+let G = ctx; // the 2D context the drawing helpers use
+const stage = document.getElementById('stage');
+const wrap = document.getElementById('wrap');
+const renderer = new THREE.WebGLRenderer({ canvas: view, antialias: !CHEAP, powerPreference: 'high-performance' });
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+const BG = 0xFCE3C8;
+renderer.setClearColor(BG, 1);
+const world = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(40, 16 / 9, 0.1, 60);
+const hemi = new THREE.HemisphereLight(0xFFFFFF, 0xF0DCC8, 1.25); world.add(hemi);
+const sun = new THREE.DirectionalLight(0xFFF4E6, 1.35); sun.position.set(-4, 9, 7); world.add(sun);
+const candleLight = new THREE.PointLight(0xFFB050, 0, 6, 1.2); world.add(candleLight);
+
+function fit() { // fills the safe area at 4:3, 16:10 or 16:9
+  const aw = wrap.clientWidth || innerWidth, ah = wrap.clientHeight || innerHeight;
+  H = Math.round(Math.min(960, Math.max(720, W * ah / aw)));
+  const k = Math.min(aw / W, ah / H);
+  const cw = Math.round(W * k), ch = Math.round(H * k);
+  stage.style.width = cw + 'px'; stage.style.height = ch + 'px';
+  const r = Math.min(k * (devicePixelRatio || 1), 2.5);
+  hud.width = Math.round(W * r); hud.height = Math.round(H * r);
+  hud.style.width = cw + 'px'; hud.style.height = ch + 'px';
+  ctx.setTransform(r, 0, 0, r, 0, 0);
+  renderer.setPixelRatio(CHEAP ? 0.5 : Math.min(devicePixelRatio || 1, 2));
+  renderer.setSize(cw, ch, false);
+  view.style.width = cw + 'px'; view.style.height = ch + 'px';
+  camera.aspect = W / H; camera.updateProjectionMatrix();
+}
+
+// ---- 3D building blocks: toon materials, outlines, rounded boxes ----------------------------
+const GRAD = new THREE.DataTexture(new Uint8Array([120, 195, 255]), 3, 1, THREE.RedFormat);
+GRAD.minFilter = THREE.NearestFilter; GRAD.magFilter = THREE.NearestFilter; GRAD.needsUpdate = true;
+const MATS = {};
+/** A toon material, one per colour (and options). */
+function mat(c, opts) {
+  const key = c + (opts ? JSON.stringify(opts) : '');
+  return MATS[key] || (MATS[key] = new THREE.MeshToonMaterial(Object.assign({ color: c, gradientMap: GRAD }, opts || {})));
+}
+const OUT = '#3B3F5C'; // outline colour of every figure, 2D and 3D
+const OUTLINE = new THREE.MeshBasicMaterial({ color: OUT, side: THREE.BackSide });
+const GEO = {};
+const geo = (k, f) => GEO[k] || (GEO[k] = f());
+const sph = (r, w = 18, h = 14) => geo('s' + [r, w, h], () => new THREE.SphereGeometry(r, w, h));
+const cyl = (a, b, h, s = 24, open = false) => geo('c' + [a, b, h, s, open], () => new THREE.CylinderGeometry(a, b, h, s, 1, open));
+const cone = (r, h, s = 16) => geo('k' + [r, h, s], () => new THREE.ConeGeometry(r, h, s));
+const tor = (r, t, arc = PI * 2, s = 32) => geo('t' + [r, t, arc, s], () => new THREE.TorusGeometry(r, t, 8, s, arc));
+const circ = (r, s = 40) => geo('o' + [r, s], () => new THREE.CircleGeometry(r, s));
+/** A toy-like box with rounded edges, w x h x d, centred. */
+function rbox(w, h, d, r = 0.05) {
+  return geo('b' + [w, h, d, r], () => {
+    r = Math.max(0.002, Math.min(r, w / 2 - 0.002, h / 2 - 0.002, d / 2 - 0.002));
+    const sw = w - 2 * r, sh = h - 2 * r, c = Math.min(r, sw / 2, sh / 2) * 0.9;
+    const s = new THREE.Shape(), x0 = -sw / 2, y0 = -sh / 2;
+    s.moveTo(x0 + c, y0); s.lineTo(x0 + sw - c, y0); s.quadraticCurveTo(x0 + sw, y0, x0 + sw, y0 + c);
+    s.lineTo(x0 + sw, y0 + sh - c); s.quadraticCurveTo(x0 + sw, y0 + sh, x0 + sw - c, y0 + sh);
+    s.lineTo(x0 + c, y0 + sh); s.quadraticCurveTo(x0, y0 + sh, x0, y0 + sh - c);
+    s.lineTo(x0, y0 + c); s.quadraticCurveTo(x0, y0, x0 + c, y0);
+    const dd = Math.max(0.001, d - 2 * r);
+    const g = new THREE.ExtrudeGeometry(s, { depth: dd, bevelEnabled: true, bevelThickness: r, bevelSize: r, bevelSegments: 2, curveSegments: 3 });
+    g.translate(0, 0, -dd / 2); g.computeVertexNormals();
+    return g;
+  });
+}
+/** A star prism (for star candies and fridge magnets). */
+function starGeo(R, r, d) {
+  return geo('star' + [R, r, d], () => {
+    const s = new THREE.Shape();
+    for (let i = 0; i < 10; i++) { const a = PI / 2 + i * PI / 5, q = i % 2 ? r : R; i ? s.lineTo(Math.cos(a) * q, Math.sin(a) * q) : s.moveTo(Math.cos(a) * q, Math.sin(a) * q); }
+    const g = new THREE.ExtrudeGeometry(s, { depth: d, bevelEnabled: true, bevelThickness: d * 0.4, bevelSize: d * 0.4, bevelSegments: 1 });
+    g.translate(0, 0, -d / 2); return g;
+  });
+}
+function mesh(g, c, parent, x = 0, y = 0, z = 0) {
+  const m = new THREE.Mesh(g, typeof c === 'string' ? mat(c) : c);
+  m.position.set(x, y, z); if (parent) parent.add(m); return m;
+}
+function grp(parent, x = 0, y = 0, z = 0) { const g = new THREE.Group(); g.position.set(x, y, z); if (parent) parent.add(g); return g; }
+/** A dark back-face hull round a mesh: the figure's outline. */
+function outline(m, s = 1.07) {
+  const o = new THREE.Mesh(m.geometry, OUTLINE); o.scale.setScalar(s); o.raycast = () => {}; m.add(o); return m;
+}
+const noRay = o => { o.traverse(c => { c.raycast = () => {}; }); return o; };
+const SHADOW = new THREE.MeshBasicMaterial({ color: 0x5A3A2A, transparent: true, opacity: 0.18, depthWrite: false });
+function blob(parent, r) { const m = mesh(circ(r, 24), SHADOW, parent, 0, 0.012, 0); m.rotation.x = -PI / 2; m.raycast = () => {}; return m; }
+
+// ---- Models: the chef, the bear, the ingredients, the toppings ------------------------------
+const SKIN = '#FFDDBF';
+/** The little chef: white jacket, pink apron, tall puffy hat. Faces +z. */
+function makeChef() {
+  const g = new THREE.Group(), body = grp(g);
+  const leg = (x) => { const L = grp(body, x, 0.32, 0); outline(mesh(cyl(0.075, 0.07, 0.3, 12), '#4E6FB5', L, 0, -0.15, 0), 1.12); const f = outline(mesh(sph(0.09, 12, 8), '#6B4A36', L, 0, -0.29, 0.04), 1.1); f.scale.set(1, 0.6, 1.35); return L; };
+  const legL = leg(-0.12), legR = leg(0.12);
+  outline(mesh(cyl(0.27, 0.33, 0.5, 20), '#FFFFFF', body, 0, 0.55, 0), 1.06);
+  const apron = mesh(rbox(0.36, 0.34, 0.05, 0.02), '#FF9EB5', body, 0, 0.5, 0.3); apron.rotation.x = -0.12;
+  mesh(rbox(0.16, 0.08, 0.02, 0.01), '#FF7FA0', body, 0, 0.46, 0.33).rotation.x = -0.12;
+  for (const y of [0.66, 0.74]) mesh(sph(0.025, 8, 6), '#E8413B', body, 0.12, y, 0.27);
+  mesh(tor(0.21, 0.04, PI * 2, 20), '#E8413B', body, 0, 0.79, 0).rotation.x = PI / 2;
+  const head = outline(mesh(sph(0.34), SKIN, body, 0, 1.1, 0), 1.05);
+  const hair = mesh(geo('hair', () => new THREE.SphereGeometry(0.355, 18, 10, 0, PI * 2, 0, PI * 0.42)), '#6B4226', body, 0, 1.12, -0.03); hair.rotation.x = -0.45;
+  for (const s of [-1, 1]) {
+    mesh(sph(0.048, 10, 8), '#2B2233', body, s * 0.12, 1.12, 0.31);
+    mesh(sph(0.016, 6, 4), '#FFFFFF', body, s * 0.12 + 0.015, 1.14, 0.355);
+    const ch = mesh(sph(0.06, 10, 8), '#FF9EAA', body, s * 0.2, 1.01, 0.27); ch.scale.z = 0.4;
+  }
+  const mouth = mesh(tor(0.05, 0.013, PI, 12), '#C2455A', body, 0, 1.0, 0.325); mouth.rotation.z = PI;
+  outline(mesh(cyl(0.25, 0.25, 0.18, 20), '#FFFFFF', body, 0, 1.44, 0), 1.06);
+  for (const [x, y, z, r] of [[0, 1.64, 0, 0.19], [-0.15, 1.58, 0.02, 0.15], [0.15, 1.58, 0.02, 0.15], [0, 1.6, -0.12, 0.15]]) outline(mesh(sph(r, 14, 10), '#FFFFFF', body, x, y, z), 1.06);
+  const arm = (x) => { const A = grp(body, x, 0.72, 0); outline(mesh(cyl(0.065, 0.06, 0.32, 10), '#FFFFFF', A, 0, -0.16, 0), 1.12); outline(mesh(sph(0.075, 10, 8), SKIN, A, 0, -0.34, 0), 1.1); return A; };
+  const armL = arm(-0.34), armR = arm(0.34);
+  const hold = grp(body, 0, 0.78, 0.5);
+  blob(g, 0.42);
+  g.userData = { body, legL, legR, armL, armR, hold, head };
+  return g;
+}
+/** The birthday bear: round, brown, party hat. Faces +z. */
+function makeBear() {
+  const g = new THREE.Group(), body = grp(g);
+  const BR = '#B9814F', LT = '#F1D3AE';
+  outline(mesh(sph(0.42), BR, body, 0, 0.45, 0), 1.05).scale.set(1, 1.05, 0.92);
+  mesh(sph(0.3), LT, body, 0, 0.42, 0.2).scale.set(1, 1.05, 0.62);
+  const head = grp(body, 0, 1.08, 0);
+  outline(mesh(sph(0.36), BR, head, 0, 0, 0), 1.05);
+  mesh(sph(0.15), LT, head, 0, -0.08, 0.28).scale.set(1.25, 0.85, 0.8);
+  mesh(sph(0.06, 10, 8), '#3B2A26', head, 0, -0.03, 0.4);
+  const m = mesh(tor(0.05, 0.013, PI, 12), '#3B2A26', head, 0, -0.13, 0.38); m.rotation.z = PI;
+  for (const s of [-1, 1]) {
+    mesh(sph(0.045, 10, 8), '#2B2233', head, s * 0.13, 0.07, 0.31);
+    mesh(sph(0.015, 6, 4), '#FFFFFF', head, s * 0.13 + 0.015, 0.09, 0.35);
+    outline(mesh(sph(0.12), BR, head, s * 0.26, 0.29, -0.02), 1.08);
+    mesh(sph(0.07), '#F1A9A0', head, s * 0.26, 0.29, 0.05).scale.z = 0.5;
+    mesh(sph(0.06, 10, 8), '#FF9EAA', head, s * 0.22, -0.08, 0.27).scale.z = 0.4;
+  }
+  const hat = grp(head, 0.05, 0.42, -0.02); hat.rotation.z = -0.2;
+  outline(mesh(cone(0.16, 0.36, 16), '#7EC4F5', hat, 0, 0.12, 0), 1.06);
+  mesh(tor(0.145, 0.03, PI * 2, 18), '#FF8FB8', hat, 0, -0.04, 0).rotation.x = PI / 2;
+  mesh(tor(0.085, 0.025, PI * 2, 14), '#FFD23F', hat, 0, 0.12, 0).rotation.x = PI / 2;
+  outline(mesh(sph(0.06, 10, 8), '#FFD23F', hat, 0, 0.31, 0), 1.1);
+  const arm = (s) => { const A = grp(body, s * 0.38, 0.66, 0.05); const a = outline(mesh(sph(0.13), BR, A, 0, -0.14, 0), 1.08); a.scale.set(1, 1.5, 1); return A; };
+  const armL = arm(-1), armR = arm(1);
+  for (const s of [-1, 1]) outline(mesh(sph(0.16), BR, body, s * 0.2, 0.1, 0.22), 1.08).scale.set(1, 0.8, 1.3);
+  blob(g, 0.5);
+  g.userData = { body, head, armL, armR };
+  return g;
+}
+function strawberryModel(parent, x = 0, y = 0, z = 0, s = 1) {
+  const g = grp(parent, x, y, z); g.scale.setScalar(s);
+  const b = outline(mesh(cone(0.075, 0.13, 12), '#F0504A', g, 0, 0.065, 0), 1.1); b.rotation.x = PI;
+  mesh(sph(0.075, 12, 6), '#F0504A', g, 0, 0.125, 0).scale.y = 0.35;
+  for (let i = 0; i < 5; i++) { const l = mesh(cone(0.03, 0.06, 4), '#4CAF50', g, Math.cos(i * 1.26) * 0.035, 0.14, Math.sin(i * 1.26) * 0.035); l.rotation.set(Math.sin(i * 1.26) * 1.2, 0, -Math.cos(i * 1.26) * 1.2); }
+  for (const [a, h] of [[0.4, 0.07], [2.2, 0.08], [4.1, 0.06], [1.3, 0.1], [3.2, 0.095], [5.2, 0.1]]) { const rr0 = 0.075 * (h - 0.0) / 0.13 + 0.004; mesh(sph(0.008, 4, 3), '#FFE7A0', g, Math.cos(a) * rr0, h, Math.sin(a) * rr0); }
+  return g;
+}
+/** An ingredient, about 0.3 m to 0.45 m tall, standing on y = 0. */
+function ingModel(k) {
+  const g = new THREE.Group();
+  if (k === 'flour') {
+    outline(mesh(rbox(0.32, 0.4, 0.22, 0.05), '#F6EEDC', g, 0, 0.2, 0));
+    mesh(rbox(0.3, 0.07, 0.14, 0.03), '#E5D8BC', g, 0, 0.43, 0);
+    mesh(rbox(0.25, 0.16, 0.02, 0.01), '#6FA8DC', g, 0, 0.2, 0.11);
+    for (const [x, y] of [[-0.04, 0.2], [0, 0.23], [0.04, 0.2]]) mesh(sph(0.026, 8, 6), '#F5C542', g, x, y, 0.125).scale.y = 1.5;
+  } else if (k === 'sugar') {
+    outline(mesh(cyl(0.13, 0.13, 0.3, 20), '#EAF6FF', g, 0, 0.15, 0));
+    mesh(cyl(0.133, 0.133, 0.1, 20), '#FFFFFF', g, 0, 0.15, 0);
+    outline(mesh(cyl(0.145, 0.145, 0.06, 20), '#FF9EB5', g, 0, 0.32, 0));
+    for (const [x, z, r] of [[-0.04, 0, 0.3], [0.05, 0.02, -0.4]]) { const c = outline(mesh(rbox(0.07, 0.07, 0.07, 0.012), '#FFFFFF', g, x, 0.385, z), 1.1); c.rotation.y = r; }
+  } else if (k === 'cocoa') {
+    outline(mesh(cyl(0.12, 0.12, 0.3, 20), '#6B3E26', g, 0, 0.15, 0));
+    mesh(cyl(0.123, 0.123, 0.12, 20), '#F3E2C7', g, 0, 0.15, 0);
+    mesh(cyl(0.127, 0.127, 0.04, 20), '#C9A27A', g, 0, 0.31, 0);
+    mesh(sph(0.035, 10, 8), '#6B3E26', g, 0, 0.15, 0.115).scale.z = 0.4;
+  } else if (k === 'noodles') {
+    outline(mesh(cyl(0.15, 0.11, 0.25, 20), '#FFD34D', g, 0, 0.125, 0));
+    mesh(cyl(0.142, 0.126, 0.07, 20), '#E8413B', g, 0, 0.16, 0);
+    mesh(cyl(0.156, 0.156, 0.02, 20), '#F4F4F4', g, 0, 0.255, 0);
+  } else if (k === 'potato') {
+    outline(mesh(sph(0.13), '#C9A06A', g, -0.05, 0.11, 0)).scale.set(1.3, 0.85, 1);
+    outline(mesh(sph(0.11), '#D4AC74', g, 0.1, 0.09, 0.06)).scale.set(1.2, 0.85, 1);
+    for (const [x, y, z] of [[-0.1, 0.16, 0.1], [0.02, 0.12, 0.12], [0.14, 0.12, 0.14]]) mesh(sph(0.012, 6, 4), '#8C6A3E', g, x, y, z);
+  } else if (k === 'ketchup') {
+    outline(mesh(cyl(0.09, 0.105, 0.28, 18), '#E8413B', g, 0, 0.14, 0));
+    mesh(sph(0.09, 16, 8), '#E8413B', g, 0, 0.28, 0).scale.y = 0.6;
+    outline(mesh(cyl(0.045, 0.06, 0.1, 14), '#FFFFFF', g, 0, 0.36, 0));
+    mesh(cyl(0.107, 0.107, 0.08, 18), '#FFFFFF', g, 0, 0.14, 0);
+    mesh(sph(0.025, 8, 6), '#4CAF50', g, 0, 0.14, 0.105).scale.z = 0.4;
+  } else if (k === 'egg') {
+    outline(mesh(rbox(0.36, 0.1, 0.25, 0.03), '#F6E2A8', g, 0, 0.05, 0));
+    for (const [x, z] of [[-0.085, -0.058], [0.085, -0.058], [-0.085, 0.058], [0.085, 0.058]]) outline(mesh(sph(0.065, 12, 10), '#FFF7EA', g, x, 0.14, z), 1.1).scale.set(1, 1.3, 1);
+  } else if (k === 'milk') {
+    outline(mesh(rbox(0.21, 0.3, 0.21, 0.02), '#FFFFFF', g, 0, 0.15, 0));
+    const tri = new THREE.Shape(); tri.moveTo(-0.105, 0); tri.lineTo(0.105, 0); tri.lineTo(0, 0.1); tri.closePath();
+    const roof = outline(mesh(geo('milkroof', () => { const q = new THREE.ExtrudeGeometry(tri, { depth: 0.2, bevelEnabled: false }); q.translate(0, 0, -0.1); return q; }), '#6FB7F2', g, 0, 0.3, 0));
+    roof.rotation.y = PI / 2;
+    mesh(rbox(0.215, 0.1, 0.215, 0.01), '#6FB7F2', g, 0, 0.13, 0);
+    mesh(sph(0.03, 8, 6), '#FFFFFF', g, 0, 0.13, 0.108).scale.z = 0.3;
+  } else if (k === 'butter') {
+    outline(mesh(cyl(0.17, 0.15, 0.03, 20), '#FFFFFF', g, 0, 0.015, 0));
+    outline(mesh(rbox(0.24, 0.12, 0.15, 0.03), '#FFE07A', g, 0, 0.09, 0));
+    mesh(rbox(0.1, 0.04, 0.06, 0.015), '#FFE9A0', g, 0.05, 0.16, 0);
+  } else if (k === 'strawberry') {
+    outline(mesh(cyl(0.17, 0.12, 0.09, 20), '#FFFFFF', g, 0, 0.045, 0));
+    strawberryModel(g, -0.06, 0.06, 0.02, 1); strawberryModel(g, 0.07, 0.06, 0.03, 0.95); strawberryModel(g, 0, 0.08, -0.06, 1.05);
+  } else if (k === 'carrot') {
+    const b = outline(mesh(cone(0.065, 0.34, 14), '#FF8A3D', g, 0, 0.065, 0), 1.1); b.rotation.z = PI / 2;
+    for (const a of [-0.5, 0, 0.5]) { const l = mesh(cone(0.025, 0.14, 6), '#4CAF50', g, -0.22, 0.065 + Math.sin(a) * 0.03, 0); l.rotation.z = PI / 2 + a; }
+  } else if (k === 'fish') {
+    outline(mesh(sph(0.12), '#8FB8D8', g, 0, 0.1, 0)).scale.set(1.6, 0.8, 0.5);
+    const t = outline(mesh(cone(0.08, 0.12, 4), '#7AA6C8', g, -0.22, 0.1, 0), 1.1); t.rotation.z = -PI / 2; t.scale.z = 0.4;
+    mesh(sph(0.025, 8, 6), '#FFFFFF', g, 0.12, 0.12, 0.05); mesh(sph(0.012, 6, 4), '#2B2233', g, 0.125, 0.12, 0.07);
+  } else if (k === 'broccoli') {
+    outline(mesh(cyl(0.04, 0.05, 0.16, 10), '#9BD27A', g, 0, 0.08, 0), 1.1);
+    for (const [x, y, z, r] of [[0, 0.24, 0, 0.09], [-0.08, 0.2, 0.02, 0.07], [0.08, 0.2, 0.02, 0.07], [0, 0.2, -0.07, 0.07], [0, 0.2, 0.07, 0.07]]) outline(mesh(sph(r, 12, 10), '#4CAF50', g, x, y, z), 1.07);
+  }
+  return g;
+}
+/** A topping, sitting on its local y = 0, pointing up +y. r: the random generator for sprinkles. */
+function topModel(k, r) {
+  const g = new THREE.Group();
+  if (k === 'strawberry') strawberryModel(g, 0, 0, 0, 1);
+  else if (k === 'blueberry') { outline(mesh(sph(0.05, 12, 10), '#4B5FB8', g, 0, 0.045, 0), 1.1); mesh(cyl(0.018, 0.012, 0.012, 6), '#2E3A78', g, 0, 0.095, 0); }
+  else if (k === 'cherry') {
+    outline(mesh(sph(0.06, 14, 10), '#D7263D', g, 0, 0.055, 0), 1.1);
+    const st = mesh(cyl(0.007, 0.007, 0.12, 5), '#5B8A3A', g, 0.02, 0.15, 0); st.rotation.z = -0.3;
+    mesh(sph(0.015, 6, 4), '#FFFFFF', g, -0.02, 0.08, 0.045);
+  } else if (k === 'candle') {
+    const cols = ['#FF8FB8', '#FFFFFF', '#7EC4F5', '#FFFFFF', '#FF8FB8'];
+    cols.forEach((c, i) => mesh(cyl(0.022, 0.022, 0.045, 10), c, g, 0, 0.0225 + i * 0.045, 0));
+    mesh(cyl(0.004, 0.004, 0.03, 4), '#3B3F5C', g, 0, 0.24, 0);
+    const flame = grp(g, 0, 0.27, 0);
+    mesh(sph(0.026, 10, 8), new THREE.MeshBasicMaterial({ color: 0xFFB43C }), flame, 0, 0, 0).scale.y = 1.5;
+    mesh(sph(0.014, 8, 6), new THREE.MeshBasicMaterial({ color: 0xFFF4B0 }), flame, 0, -0.005, 0.006).scale.y = 1.4;
+    noRay(flame); flame.visible = false; g.userData.flame = flame;
+  } else if (k === 'choco') { const c = outline(mesh(rbox(0.13, 0.03, 0.1, 0.01), '#5A3420', g, 0, 0.04, 0), 1.08); c.rotation.set(0.5, 0.3, 0.2); for (const x of [-0.03, 0.03]) mesh(rbox(0.05, 0.012, 0.04, 0.005), '#6E4229', c, x, 0.018, 0); }
+  else if (k === 'star') { const s = outline(mesh(starGeo(0.07, 0.032, 0.025), '#FFD23F', g, 0, 0.075, 0), 1.08); s.rotation.y = 0.4; }
+  else if (k === 'flower') {
+    for (let i = 0; i < 6; i++) mesh(sph(0.033, 10, 8), '#FF9EC4', g, Math.cos(i * PI / 3) * 0.045, 0.035, Math.sin(i * PI / 3) * 0.045);
+    mesh(sph(0.03, 10, 8), '#FFE07A', g, 0, 0.05, 0);
+    const l = mesh(sph(0.03, 8, 6), '#6CC56B', g, 0.075, 0.02, 0.05); l.scale.set(1.4, 0.4, 0.7);
+  } else if (k === 'sprinkle') {
+    const cols = ['#FF6FA8', '#7EC4F5', '#FFD23F', '#72D9B0', '#B48CF0', '#FF8A3D'];
+    for (let i = 0; i < 12; i++) {
+      const a = r() * PI * 2, d = Math.sqrt(r()) * 0.11;
+      const m = mesh(cyl(0.009, 0.009, 0.045, 5), cols[i % cols.length], g, Math.cos(a) * d, 0.012, Math.sin(a) * d);
+      m.rotation.set(PI / 2, 0, r() * PI);
+    }
+  }
+  return g;
+}
+
+// ---- The kitchen ------------------------------------------------------------------------
+const doors = {}; // station -> { pivots: [{ g, axis, sign }], cur, target, max }
+let chef, bear, arrow, bowl, batterTop, panObj, panBatter, panSponge, whisk, knob, ovenWindow, ovenGlow;
+let turn, cakeObj, sponge, creamTop, creamSide, toppingGroup, borderTop, borderBottom, spatula;
+const pickable = { stations: [] };
+function canvasTex(c, rx = 1, ry = 1) {
+  const t = new THREE.CanvasTexture(c);
+  if (rx !== 1 || ry !== 1) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rx, ry); }
+  t.anisotropy = 4; return t;
+}
+function cabinet(X, Z, w, h, d, col, inner, boards, parent) {
+  const g = grp(parent, X, 0, Z);
+  mesh(rbox(w, h, 0.06, 0.02), inner, g, 0, h / 2, -d / 2 + 0.03);
+  for (const s of [-1, 1]) mesh(rbox(0.07, h, d, 0.025), col, g, s * (w / 2 - 0.035), h / 2, 0);
+  mesh(rbox(w, 0.08, d, 0.03), col, g, 0, h - 0.04, 0);
+  mesh(rbox(w, 0.1, d, 0.03), col, g, 0, 0.05, 0);
+  for (const y of boards) mesh(rbox(w - 0.12, 0.04, d - 0.1, 0.015), inner, g, 0, y - 0.02, -0.02);
+  return g;
+}
+function addDoor(key, piv, mk1, axis, sign, max) {
+  const d = doors[key] || (doors[key] = { pivots: [], cur: 0, target: 0, max });
+  d.pivots.push({ g: piv, axis, sign }); mk1(piv); return d;
+}
+function buildKitchen() {
+  // floor: a checked tile diorama with a thick front edge
+  const fc = mk(128, 128), fg = fc.getContext('2d');
+  fg.fillStyle = '#FFF4E4'; fg.fillRect(0, 0, 128, 128); fg.fillStyle = '#FFD7C0'; fg.fillRect(0, 0, 64, 64); fg.fillRect(64, 64, 64, 64);
+  fg.strokeStyle = 'rgba(200,150,120,0.35)'; fg.lineWidth = 2; fg.strokeRect(0, 0, 128, 128); fg.beginPath(); fg.moveTo(64, 0); fg.lineTo(64, 128); fg.moveTo(0, 64); fg.lineTo(128, 64); fg.stroke();
+  const floor = mesh(new THREE.PlaneGeometry(12, 7.8), new THREE.MeshToonMaterial({ map: canvasTex(fc, 6, 3.9), gradientMap: GRAD }), world, 0, 0, -0.3);
+  floor.rotation.x = -PI / 2;
+  mesh(new THREE.BoxGeometry(12.1, 0.4, 0.2), '#E8B98F', world, 0, -0.2, 3.6);
+  mesh(new THREE.BoxGeometry(0.2, 0.4, 7.8), '#DFAE85', world, -6.05, -0.2, -0.3);
+  mesh(new THREE.BoxGeometry(0.2, 0.4, 7.8), '#DFAE85', world, 6.05, -0.2, -0.3);
+  // walls: soft stripes, a mint wainscot, a door on the left
+  const wc = mk(128, 64), wg = wc.getContext('2d');
+  wg.fillStyle = '#FFF3DF'; wg.fillRect(0, 0, 128, 64); wg.fillStyle = '#FFE8CC'; wg.fillRect(0, 0, 32, 64); wg.fillRect(64, 0, 32, 64);
+  mesh(new THREE.PlaneGeometry(12, 4), new THREE.MeshToonMaterial({ map: canvasTex(wc, 12, 1), gradientMap: GRAD }), world, 0, 2, -4.2);
+  const lw = mesh(new THREE.PlaneGeometry(7.8, 4), new THREE.MeshToonMaterial({ map: canvasTex(wc, 7.8, 1), gradientMap: GRAD }), world, -5.95, 2, -0.3); lw.rotation.y = PI / 2;
+  const rw = mesh(new THREE.PlaneGeometry(7.8, 4), new THREE.MeshToonMaterial({ map: canvasTex(wc, 7.8, 1), gradientMap: GRAD }), world, 5.95, 2, -0.3); rw.rotation.y = -PI / 2;
+  mesh(rbox(12, 0.9, 0.06, 0.02), '#BFE8DD', world, 0, 0.45, -4.16);
+  mesh(rbox(12, 0.08, 0.1, 0.03), '#FFFFFF', world, 0, 0.92, -4.14);
+  for (const s of [-1, 1]) { mesh(rbox(0.06, 0.9, 7.8, 0.02), '#BFE8DD', world, s * 5.92, 0.45, -0.3); mesh(rbox(0.1, 0.08, 7.8, 0.03), '#FFFFFF', world, s * 5.9, 0.92, -0.3); }
+  const door = mesh(rbox(0.08, 2.3, 1.2, 0.04), '#9ED6F0', world, -5.9, 1.15, 1.2);
+  mesh(rbox(0.04, 0.8, 0.8, 0.02), '#C7E8F7', door, 0.03, 0.45, 0); mesh(rbox(0.04, 0.7, 0.8, 0.02), '#C7E8F7', door, 0.03, -0.5, 0);
+  mesh(sph(0.06), '#FFD23F', door, 0.08, 0, 0.42);
+  // window above the counter, with curtains and sky
+  const win = grp(world, 0.6, 2.25, -4.17);
+  mesh(rbox(1.7, 1.15, 0.08, 0.04), '#FFFFFF', win, 0, 0, 0);
+  mesh(new THREE.PlaneGeometry(1.5, 0.95), new THREE.MeshBasicMaterial({ color: 0xA8DCF7 }), win, 0, 0, 0.045);
+  mesh(sph(0.16, 12, 8), new THREE.MeshBasicMaterial({ color: 0xFFFFFF }), win, -0.35, 0.18, 0.05).scale.set(1.6, 0.7, 0.2);
+  mesh(sph(0.12, 12, 8), new THREE.MeshBasicMaterial({ color: 0xFFFFFF }), win, 0.4, -0.1, 0.05).scale.set(1.6, 0.7, 0.2);
+  mesh(sph(0.11, 12, 8), new THREE.MeshBasicMaterial({ color: 0xFFE07A }), win, 0.5, 0.25, 0.05).scale.z = 0.2;
+  mesh(rbox(0.06, 0.95, 0.05, 0.02), '#FFFFFF', win, 0, 0, 0.06); mesh(rbox(1.5, 0.06, 0.05, 0.02), '#FFFFFF', win, 0, 0, 0.06);
+  for (const s of [-1, 1]) mesh(rbox(0.32, 1.3, 0.06, 0.03), '#FF9EB5', win, s * 0.95, -0.05, 0.1);
+  mesh(rbox(2.3, 0.08, 0.08, 0.03), '#E9C896', win, 0, 0.7, 0.12);
+  // bunting across the back wall
+  const flagCols = ['#FF8FB8', '#FFD23F', '#7EC4F5', '#72D9B0', '#B48CF0'];
+  const tri = new THREE.Shape(); tri.moveTo(-0.17, 0); tri.lineTo(0.17, 0); tri.lineTo(0, -0.34); tri.closePath();
+  const flagGeo = new THREE.ShapeGeometry(tri);
+  for (let i = 0; i < 26; i++) {
+    const x = -5.5 + i * 0.44, y = 3.55 - 0.18 * Math.sin((i % 13) / 12 * PI);
+    mesh(flagGeo, mat(flagCols[i % 5], { side: THREE.DoubleSide }), world, x, y, -4.13);
+  }
+  // a wall clock and a shelf with jars
+  const clk = grp(world, -5.9, 2.5, -1.4); clk.rotation.y = PI / 2;
+  outline(mesh(cyl(0.36, 0.36, 0.06, 28), '#FFFFFF', clk, 0, 0, 0.03), 1.06).rotation.x = PI / 2;
+  mesh(tor(0.36, 0.04, PI * 2, 28), '#FF8FB8', clk, 0, 0, 0.05);
+  mesh(rbox(0.04, 0.22, 0.02, 0.01), OUT, clk, 0, 0.09, 0.08).rotation.z = 0.5;
+  mesh(rbox(0.035, 0.28, 0.02, 0.01), OUT, clk, 0.05, -0.08, 0.08).rotation.z = 2.6;
+  const shelf = grp(world, 3.2, 2.3, -4.0);
+  mesh(rbox(1.7, 0.07, 0.36, 0.02), '#E9C896', shelf, 0, 0, 0);
+  for (const [x, c, h] of [[-0.55, '#FFB3C7', 0.32], [-0.15, '#BFE8DD', 0.4], [0.25, '#FFE07A', 0.28], [0.6, '#C9B6F2', 0.36]]) {
+    outline(mesh(cyl(0.12, 0.12, h, 16), c, shelf, x, h / 2 + 0.035, 0), 1.06); mesh(cyl(0.13, 0.13, 0.05, 16), '#FFFFFF', shelf, x, h + 0.06, 0);
+  }
+  // plants, a rug under the table, balloons by the bear
+  for (const s of [-1, 1]) {
+    const p = grp(world, s * 5.25, 0, 2.85);
+    outline(mesh(cyl(0.28, 0.21, 0.45, 16), '#E58C5A', p, 0, 0.225, 0), 1.05);
+    for (const [x, y, z, r] of [[0, 0.75, 0, 0.3], [-0.2, 0.6, 0.1, 0.22], [0.2, 0.62, -0.05, 0.22], [0.05, 0.6, 0.2, 0.2]]) outline(mesh(sph(r, 12, 10), '#6CC56B', p, x, y, z), 1.05);
+  }
+  const rug = mesh(circ(1.75, 48), '#FFE1EA', world, 2.6, 0.01, 0.9); rug.rotation.x = -PI / 2;
+  const rr2 = mesh(tor(1.6, 0.04, PI * 2, 48), '#FFB3C7', world, 2.6, 0.015, 0.9); rr2.rotation.x = -PI / 2;
+  for (const [x, z, y, c] of [[5.0, -0.4, 2.3, '#FF8FB8'], [5.35, 0.25, 2.6, '#7EC4F5'], [4.85, 0.55, 2.45, '#FFD23F']]) {
+    outline(mesh(sph(0.26, 16, 12), c, world, x, y, z), 1.05).scale.y = 1.2;
+    mesh(cyl(0.006, 0.006, y - 0.75, 4), '#FFFFFF', world, x, (y + 0.75) / 2 - 0.15, z);
+  }
+  noRay(world);
+  buildPantry(); buildFridge(); buildCounter(); buildOven(); buildTable();
+  chef = makeChef(); world.add(chef); noRay(chef);
+  bear = makeBear(); bear.position.set(3.95, 0.48, 0.9); bear.rotation.y = -PI / 2; bear.scale.setScalar(0.92); world.add(bear);
+  bear.traverse(o => { o.userData.bearPart = true; });
+  // the guide arrow: bounces above where to go next
+  arrow = grp(world);
+  const ah = outline(mesh(cone(0.26, 0.38, 20), mat('#FFD23F', { emissive: 0x6A4A00 }), arrow, 0, 0, 0), 1.08); ah.rotation.x = PI;
+  outline(mesh(cyl(0.1, 0.1, 0.36, 14), mat('#FFD23F', { emissive: 0x6A4A00 }), arrow, 0, 0.36, 0), 1.1);
+  arrow.scale.setScalar(1.6); noRay(arrow);
+}
+const SHELF = {
+  pantry: { x: -4.3, z: -3.6, w: 1.8, h: 2.6, d: 0.9, levels: [0.12, 0.92, 1.72], xs: [-0.52, 0, 0.52] },
+  fridge: { x: -2.0, z: -3.55, w: 1.4, h: 2.7, d: 1.0, levels: [0.12, 0.72, 1.32], xs: [-0.4, 0, 0.4] },
+};
+function tagStation(g, key) { g.traverse(o => { o.userData.station = key; }); g.userData.station = key; pickable.stations.push(g); }
+function buildPantry() {
+  const P = SHELF.pantry;
+  const g = cabinet(P.x, P.z, P.w, P.h, P.d, '#F5B5C5', '#FFE9EF', P.levels, world);
+  mesh(rbox(P.w + 0.1, 0.12, P.d + 0.08, 0.04), '#FFFFFF', g, 0, P.h + 0.04, 0);
+  // a sign on top: a little wheat sheaf
+  const sign = grp(g, 0, P.h + 0.32, P.d / 2 - 0.1);
+  outline(mesh(rbox(0.6, 0.36, 0.06, 0.04), '#FFFFFF', sign), 1.05);
+  for (const a of [-0.35, 0, 0.35]) { const s = mesh(rbox(0.03, 0.22, 0.02, 0.01), '#E0A93A', sign, Math.sin(a) * 0.05, -0.02, 0.04); s.rotation.z = a; mesh(sph(0.035, 8, 6), '#F5C542', sign, Math.sin(a) * 0.14, 0.09 + Math.cos(a) * 0.01, 0.04).scale.y = 1.6; }
+  const hw = P.w / 2;
+  const mkDoor = (side) => (piv) => {
+    const dm = mesh(rbox(hw - 0.015, P.h - 0.06, 0.06, 0.025), '#F7A3B8', piv, side * hw / 2, P.h / 2, 0.03);
+    mesh(rbox(hw - 0.2, P.h * 0.38, 0.02, 0.02), '#FFC6D4', dm, 0, P.h * 0.22, 0.035);
+    mesh(rbox(hw - 0.2, P.h * 0.38, 0.02, 0.02), '#FFC6D4', dm, 0, -P.h * 0.22, 0.035);
+    outline(mesh(sph(0.055, 10, 8), '#FFD23F', dm, side * (hw / 2 - 0.1), 0, 0.07), 1.1);
+  };
+  addDoor('pantry', grp(g, -hw, 0, P.d / 2), mkDoor(1), 'y', -1, 1.95);
+  addDoor('pantry', grp(g, hw, 0, P.d / 2), mkDoor(-1), 'y', 1, 1.95);
+  tagStation(g, 'pantry');
+}
+function buildFridge() {
+  const F = SHELF.fridge;
+  const g = cabinet(F.x, F.z, F.w, F.h, F.d, '#9EE0D0', '#EAF7FF', F.levels, world);
+  mesh(rbox(F.w - 0.1, 0.06, F.d - 0.1, 0.02), '#9EE0D0', g, 0, 1.97, 0);
+  mesh(new THREE.PlaneGeometry(F.w - 0.16, 1.8), new THREE.MeshBasicMaterial({ color: 0xF4FBFF }), g, 0, 1.0, -F.d / 2 + 0.065);
+  // freezer door on top, fixed
+  const fz = mesh(rbox(F.w - 0.02, 0.66, 0.08, 0.04), '#A9E8D8', g, 0, 2.34, F.d / 2 + 0.04);
+  mesh(rbox(0.4, 0.06, 0.06, 0.03), '#FFFFFF', fz, 0, -0.22, 0.06);
+  addDoor('fridge', grp(g, -F.w / 2, 0, F.d / 2), (piv) => {
+    const dm = mesh(rbox(F.w - 0.02, 1.86, 0.09, 0.04), '#A9E8D8', piv, F.w / 2, 1.0, 0.045);
+    outline(mesh(rbox(0.07, 0.6, 0.08, 0.035), '#FFFFFF', dm, F.w / 2 - 0.14, 0.25, 0.08), 1.08);
+    // magnets and a crayon drawing on the door
+    const pic = mesh(rbox(0.36, 0.3, 0.02, 0.01), '#FFFFFF', dm, -0.15, 0.45, 0.05); pic.rotation.z = 0.08;
+    mesh(sph(0.06, 10, 8), '#FFD23F', pic, -0.08, 0.05, 0.015).scale.z = 0.2;
+    mesh(rbox(0.22, 0.04, 0.01, 0.005), '#6CC56B', pic, 0, -0.09, 0.012);
+    mesh(sph(0.04, 10, 8), '#FF8FB8', pic, 0.08, -0.02, 0.015).scale.z = 0.2;
+    mesh(sph(0.035, 10, 8), '#E8413B', dm, -0.15, 0.62, 0.07);
+    for (const [x, y, c] of [[0.1, -0.2, '#7EC4F5'], [-0.3, -0.35, '#B48CF0'], [-0.05, -0.5, '#FFB43C']]) outline(mesh(starGeo(0.05, 0.022, 0.02), c, dm, x, y, 0.06), 1.1);
+  }, 'y', -1, 1.9);
+  tagStation(g, 'fridge');
+}
+function buildCounter() {
+  const X = 0.6, Z = -3.6, w = 2.6, h = 0.95, d = 1.0;
+  const g = grp(world, X, 0, Z);
+  mesh(rbox(w, h, d, 0.05), '#BFE8DD', g, 0, h / 2, 0);
+  mesh(rbox(w + 0.1, 0.09, d + 0.08, 0.04), '#EBC99A', g, 0, h + 0.04, 0.02);
+  for (const x of [-0.85, 0, 0.85]) { mesh(rbox(0.78, 0.36, 0.03, 0.03), '#D6F2EA', g, x, 0.66, d / 2); mesh(rbox(0.78, 0.4, 0.03, 0.03), '#D6F2EA', g, x, 0.24, d / 2); mesh(rbox(0.22, 0.05, 0.05, 0.02), '#FFFFFF', g, x, 0.7, d / 2 + 0.04); }
+  // bowl: a lathe with a batter surface that rises
+  bowl = grp(world, 0.55, 1.03, -3.35);
+  const prof = [[0, 0], [0.2, 0.0], [0.33, 0.06], [0.41, 0.17], [0.44, 0.29], [0.46, 0.3], [0.45, 0.31]].map(([x, y]) => new THREE.Vector2(x, y));
+  outline(mesh(new THREE.LatheGeometry(prof, 32), mat('#9FD3F2', { side: THREE.DoubleSide }), bowl, 0, 0, 0), 1.04);
+  batterTop = mesh(circ(1, 32), mat('#F3EBDD'), bowl, 0, 0.05, 0); batterTop.rotation.x = -PI / 2; batterTop.visible = false;
+  bowl.userData.home = bowl.position.clone(); bowl.userData.blobs = [];
+  // pan: open cylinder, batter disc and the sponge that grows in the oven
+  panObj = grp(world, 1.6, 1.03, -3.3);
+  mesh(circ(0.45, 32), mat('#AEB6C2'), panObj, 0, 0.005, 0).rotation.x = -PI / 2;
+  outline(mesh(cyl(0.45, 0.45, 0.16, 32, true), mat('#C7CDD6', { side: THREE.DoubleSide }), panObj, 0, 0.08, 0), 1.03);
+  mesh(tor(0.45, 0.02, PI * 2, 32), '#DDE2E8', panObj, 0, 0.16, 0).rotation.x = PI / 2;
+  panBatter = mesh(circ(0.44, 32), mat('#F7E3A0'), panObj, 0, 0.02, 0); panBatter.rotation.x = -PI / 2; panBatter.visible = false;
+  panSponge = mesh(cyl(0.44, 0.44, 0.4, 32), mat('#EDB45A'), panObj, 0, 0.2, 0); panSponge.visible = false;
+  panObj.userData.home = panObj.position.clone();
+  // whisk
+  whisk = grp(world, -0.35, 1.1, -3.25);
+  outline(mesh(cyl(0.03, 0.035, 0.28, 10), '#FF8FB8', whisk, 0, 0.32, 0), 1.1);
+  for (let i = 0; i < 3; i++) { const l = mesh(tor(0.07, 0.008, PI * 2, 16), '#C7CDD6', whisk, 0, 0.1, 0); l.scale.set(1, 1.6, 1); l.rotation.y = i * PI / 3; }
+  whisk.userData.home = whisk.position.clone(); whisk.rotation.z = PI / 2; noRay(whisk);
+  tagStation(g, 'counter');
+}
+function buildOven() {
+  const X = 3.2, Z = -3.6, w = 1.5, h = 1.1, d = 1.0;
+  const g = grp(world, X, 0, Z), COL = '#F2876A', IN = '#5A3A33';
+  mesh(rbox(w, h, 0.06, 0.02), IN, g, 0, h / 2, -d / 2 + 0.03);
+  for (const s of [-1, 1]) mesh(rbox(0.1, h, d, 0.035), COL, g, s * (w / 2 - 0.05), h / 2, 0);
+  mesh(rbox(w, 0.12, d, 0.04), COL, g, 0, 0.06, 0);
+  mesh(rbox(w, 0.22, d, 0.04), COL, g, 0, 1.0, 0);
+  mesh(rbox(w - 0.2, 0.03, d - 0.1, 0.01), IN, g, 0, 0.13, 0);
+  ovenGlow = mesh(new THREE.PlaneGeometry(w - 0.22, 0.74), new THREE.MeshBasicMaterial({ color: 0x4A302A }), g, 0, 0.5, -d / 2 + 0.065);
+  for (const s of [-1, 1]) mesh(rbox(0.03, 0.75, d - 0.1, 0.01), IN, g, s * (w / 2 - 0.115), 0.5, 0);
+  for (const z of [-0.3, -0.1, 0.1, 0.3]) { const r = mesh(cyl(0.012, 0.012, w - 0.24, 6), '#C7CDD6', g, 0, 0.42, z); r.rotation.z = PI / 2; }
+  // stove top
+  mesh(rbox(w + 0.04, 0.06, d + 0.02, 0.02), '#3B3F5C', g, 0, h + 0.03, 0);
+  for (const x of [-0.35, 0.35]) mesh(tor(0.18, 0.025, PI * 2, 24), '#8A8FA8', g, x, h + 0.07, -0.05).rotation.x = PI / 2;
+  // knobs on the front panel; the right one bakes
+  knob = grp(g, 0.45, 1.0, d / 2 + 0.02);
+  outline(mesh(cyl(0.085, 0.085, 0.07, 16), '#FFFFFF', knob, 0, 0, 0.035), 1.08).rotation.x = PI / 2;
+  mesh(rbox(0.03, 0.12, 0.03, 0.01), '#E8413B', knob, 0, 0.0, 0.08);
+  const k2 = grp(g, -0.45, 1.0, d / 2 + 0.02); outline(mesh(cyl(0.085, 0.085, 0.07, 16), '#FFFFFF', k2, 0, 0, 0.035), 1.08).rotation.x = PI / 2; mesh(rbox(0.03, 0.12, 0.03, 0.01), '#3B3F5C', k2, 0, 0, 0.08);
+  mesh(rbox(0.3, 0.1, 0.02, 0.02), '#3B3F5C', g, 0, 1.0, d / 2 + 0.01);
+  // door: hinged at the bottom front edge, the window shows the cake rising
+  ovenWindow = new THREE.MeshBasicMaterial({ color: 0x2A1E1E, transparent: true, opacity: 0.55 });
+  addDoor('oven', grp(g, 0, 0.13, d / 2), (piv) => {
+    const dm = mesh(rbox(w - 0.06, 0.76, 0.08, 0.035), COL, piv, 0, 0.38, 0.04);
+    mesh(rbox(1.05, 0.5, 0.02, 0.02), '#FFFFFF', dm, 0, 0.02, 0.035);
+    mesh(new THREE.PlaneGeometry(0.95, 0.4), ovenWindow, dm, 0, 0.02, 0.05);
+    const hd = outline(mesh(cyl(0.025, 0.025, 0.9, 10), '#FFFFFF', dm, 0, 0.29, 0.13), 1.15); hd.rotation.z = PI / 2;
+    for (const s of [-1, 1]) mesh(cyl(0.015, 0.015, 0.1, 6), '#FFFFFF', dm, s * 0.4, 0.29, 0.09).rotation.x = PI / 2;
+  }, 'x', 1, 1.5);
+  tagStation(g, 'oven');
+}
+const CAKE_R = 0.45, CAKE_H = 0.4;
+const creamCanvas = {}, creamTex = {};
+function buildTable() {
+  const X = 2.6, Z = 0.9, g = grp(world, X, 0, Z);
+  mesh(cyl(0.12, 0.2, 0.74, 14), '#E9C896', g, 0, 0.37, 0);
+  outline(mesh(cyl(1.02, 1.02, 0.07, 40), '#FFFFFF', g, 0, 0.78, 0), 1.02);
+  mesh(cyl(1.04, 1.1, 0.28, 40, true), mat('#FFB3C7', { side: THREE.DoubleSide }), g, 0, 0.64, 0);
+  for (let i = 0; i < 16; i++) mesh(sph(0.07, 8, 6), '#FFFFFF', g, Math.cos(i * PI / 8) * 1.1, 0.5, Math.sin(i * PI / 8) * 1.1).scale.y = 0.6;
+  mesh(cyl(0.28, 0.34, 0.07, 20), '#FFFFFF', g, 0, 0.85, 0);
+  turn = grp(g, 0, 0.89, 0);
+  outline(mesh(cyl(0.64, 0.6, 0.04, 40), '#E8F4FF', turn, 0, 0, 0), 1.02);
+  mesh(tor(0.62, 0.02, PI * 2, 40), '#7EC4F5', turn, 0, 0.02, 0).rotation.x = PI / 2;
+  cakeObj = grp(turn, 0, 0.02, 0);
+  sponge = mesh(cyl(CAKE_R, CAKE_R, CAKE_H, 40), mat('#EDB45A'), cakeObj, 0, CAKE_H / 2, 0);
+  // the cream is painted into two pictures: the top disc and the side band
+  creamCanvas.top = mk(256, 256); creamCanvas.side = mk(512, 128);
+  creamTex.top = new THREE.CanvasTexture(creamCanvas.top); creamTex.side = new THREE.CanvasTexture(creamCanvas.side);
+  creamTop = mesh(circ(CAKE_R + 0.014, 48), new THREE.MeshToonMaterial({ map: creamTex.top, gradientMap: GRAD, alphaTest: 0.5 }), cakeObj, 0, CAKE_H + 0.006, 0);
+  creamTop.rotation.x = -PI / 2; creamTop.userData.cream = 'top';
+  creamSide = mesh(new THREE.CylinderGeometry(CAKE_R + 0.014, CAKE_R + 0.014, CAKE_H + 0.012, 64, 1, true), new THREE.MeshToonMaterial({ map: creamTex.side, gradientMap: GRAD, alphaTest: 0.5 }), cakeObj, 0, CAKE_H / 2 + 0.001, 0);
+  creamSide.userData.cream = 'side';
+  toppingGroup = grp(cakeObj);
+  borderTop = grp(cakeObj); borderBottom = grp(cakeObj);
+  for (let i = 0; i < 28; i++) {
+    const a = i / 28 * PI * 2;
+    mesh(sph(0.042, 10, 8), '#FFFDF7', borderTop, Math.cos(a) * (CAKE_R - 0.02), CAKE_H + 0.02, Math.sin(a) * (CAKE_R - 0.02));
+    mesh(sph(0.045, 10, 8), '#FFFDF7', borderBottom, Math.cos(a) * (CAKE_R + 0.02), 0.03, Math.sin(a) * (CAKE_R + 0.02));
+  }
+  noRay(borderTop); noRay(borderBottom);
+  cakeObj.visible = false;
+  // the spatula the finger holds while creaming
+  spatula = grp(world);
+  outline(mesh(rbox(0.16, 0.012, 0.36, 0.006), '#DDE2E8', spatula, 0, 0, 0.12), 1.05);
+  outline(mesh(cyl(0.025, 0.03, 0.26, 10), '#FF8FB8', spatula, 0, 0.0, -0.18), 1.1).rotation.x = PI / 2;
+  spatula.visible = false; noRay(spatula);
+  // the bear's chair
+  const c = grp(world, 3.95, 0, 0.9);
+  outline(mesh(rbox(0.7, 0.1, 0.7, 0.04), '#F7C86B', c, 0, 0.45, 0), 1.03);
+  outline(mesh(rbox(0.1, 0.75, 0.7, 0.04), '#F7C86B', c, 0.31, 0.85, 0), 1.03);
+  for (const [x, z] of [[-0.28, -0.28], [0.28, -0.28], [-0.28, 0.28], [0.28, 0.28]]) mesh(cyl(0.035, 0.035, 0.42, 8), '#E0A93A', c, x, 0.21, z);
+  noRay(c);
+  tagStation(g, 'table');
+}
+
+// ---- Icons: the 3D models rendered once into small pictures for the HUD ---------------------
+const ICON = { ing: {}, top: {}, bear: null };
+function renderIcon(obj, size = 192, tilt = 0.5) {
+  const scn = new THREE.Scene();
+  scn.add(new THREE.HemisphereLight(0xFFFFFF, 0xE8D8C8, 1.3));
+  const l = new THREE.DirectionalLight(0xFFFFFF, 1.3); l.position.set(-2, 4, 5); scn.add(l);
+  scn.add(obj);
+  const box = new THREE.Box3().setFromObject(obj), c = box.getCenter(new V3()), rad = box.getSize(new V3()).length() / 2;
+  const cam = new THREE.PerspectiveCamera(30, 1, 0.01, 50);
+  const dir = new V3(0, tilt, 1).normalize();
+  cam.position.copy(c).addScaledVector(dir, rad / Math.sin(15 * PI / 180) * 0.92); cam.lookAt(c);
+  const rt = new THREE.WebGLRenderTarget(size, size);
+  renderer.setRenderTarget(rt); renderer.setClearColor(0x000000, 0); renderer.clear(); renderer.render(scn, cam);
+  const px = new Uint8Array(size * size * 4); renderer.readRenderTargetPixels(rt, 0, 0, size, size, px);
+  renderer.setRenderTarget(null); renderer.setClearColor(BG, 1); rt.dispose();
+  const cv = mk(size, size), g = cv.getContext('2d'), im = g.createImageData(size, size);
+  for (let y = 0; y < size; y++) im.data.set(px.subarray((size - 1 - y) * size * 4, (size - y) * size * 4), y * size * 4);
+  g.putImageData(im, 0, 0);
+  scn.remove(obj);
+  return cv;
+}
+function makeIcons() {
+  for (const k of Object.keys(INGR)) ICON.ing[k] = renderIcon(ingModel(k));
+  const r = makeRng(7);
+  for (const k of TOPPINGS) ICON.top[k] = renderIcon(topModel(k, r), 160, k === 'sprinkle' ? 1.6 : 0.6);
+  ICON.bear = renderIcon(makeBear(), 192, 0.15);
+}
+
+// ---- 2D drawing helpers (HUD) ---------------------------------------------------------------
+function text(s, x, y, size, c, align = 'center', outlineCol = null) {
+  G.font = `bold ${size}px ${FONT}`; G.textAlign = align; G.textBaseline = 'middle';
+  if (outlineCol) { G.lineJoin = 'round'; G.lineWidth = size * 0.2; G.strokeStyle = outlineCol; G.strokeText(s, x, y); }
+  G.fillStyle = c; G.fillText(s, x, y);
+}
+function rr(x, y, w, h, r) { // rounded rect path (no ctx.roundRect: older iPads)
+  r = Math.min(r, w / 2, h / 2);
+  G.beginPath(); G.moveTo(x + r, y);
+  G.arcTo(x + w, y, x + w, y + h, r); G.arcTo(x + w, y + h, x, y + h, r);
+  G.arcTo(x, y + h, x, y, r); G.arcTo(x, y, x + w, y, r); G.closePath();
+}
+function fillStroke(col, lw = 0, stroke = OUT) {
+  if (col) { G.fillStyle = col; G.fill(); }
+  if (lw) { G.lineWidth = lw; G.strokeStyle = stroke; G.lineJoin = 'round'; G.stroke(); }
+}
+function ell(x, y, rx, ry, col, rot = 0, lw = 0, stroke = OUT) { G.beginPath(); G.ellipse(x, y, Math.abs(rx), Math.abs(ry), rot, 0, PI * 2); fillStroke(col, lw, stroke); }
+function poly(pts, col, lw = 0, stroke = OUT) {
+  G.beginPath(); G.moveTo(pts[0], pts[1]);
+  for (let i = 2; i < pts.length; i += 2) G.lineTo(pts[i], pts[i + 1]);
+  G.closePath(); fillStroke(col, lw, stroke);
+}
+function line(pts, lw, col) {
+  G.beginPath(); G.moveTo(pts[0], pts[1]);
+  for (let i = 2; i < pts.length; i += 2) G.lineTo(pts[i], pts[i + 1]);
+  G.lineWidth = lw; G.strokeStyle = col; G.lineCap = 'round'; G.lineJoin = 'round'; G.stroke();
+}
+function starPath(x, y, R, r, rot = 0, n = 5) {
+  G.beginPath();
+  for (let i = 0; i < n * 2; i++) { const a = rot - PI / 2 + i * PI / n, q = i % 2 ? r : R; i ? G.lineTo(x + Math.cos(a) * q, y + Math.sin(a) * q) : G.moveTo(x + Math.cos(a) * q, y + Math.sin(a) * q); }
+  G.closePath();
+}
+function heartPath(x, y, s) {
+  G.beginPath(); G.moveTo(x, y + s * 0.35);
+  G.bezierCurveTo(x - s * 0.9, y - s * 0.25, x - s * 0.35, y - s * 0.85, x, y - s * 0.38);
+  G.bezierCurveTo(x + s * 0.35, y - s * 0.85, x + s * 0.9, y - s * 0.25, x, y + s * 0.35); G.closePath();
+}
+function shade(hex, f = 0.75) { const n = parseInt(hex.slice(1), 16); return '#' + [n >> 16, (n >> 8) & 255, n & 255].map(v => Math.round(v * f).toString(16).padStart(2, '0')).join(''); }
+function mixHex(a, b, k) { const A = parseInt(a.slice(1), 16), B = parseInt(b.slice(1), 16); return '#' + [16, 8, 0].map(s => Math.round(lerp((A >> s) & 255, (B >> s) & 255, k)).toString(16).padStart(2, '0')).join(''); }
+function bigButton(R, col) {
+  const dark = shade(col);
+  rr(R.x, R.y + 8, R.w, R.h, Math.min(R.w, R.h) / 2.6); G.fillStyle = dark; G.fill();
+  rr(R.x, R.y, R.w, R.h, Math.min(R.w, R.h) / 2.6); G.fillStyle = col; G.fill();
+  G.lineWidth = 5; G.strokeStyle = dark; G.stroke();
+}
+function roundButton(cx, cy, r, col) {
+  const dark = shade(col);
+  ell(cx, cy + 8, r, r, dark); ell(cx, cy, r, r, col, 0, 5, dark);
+}
+function pulseAt(R, k) { G.translate(R.x + R.w / 2, R.y + R.h / 2); G.scale(k, k); G.translate(-R.x - R.w / 2, -R.y - R.h / 2); }
+function iconHouse(cx, cy, s) {
+  poly([cx - s * 0.5, cy - s * 0.02, cx, cy - s * 0.48, cx + s * 0.5, cy - s * 0.02], '#fff');
+  rr(cx - s * 0.34, cy - s * 0.08, s * 0.68, s * 0.5, 4); G.fillStyle = '#fff'; G.fill();
+  rr(cx - s * 0.1, cy + s * 0.12, s * 0.2, s * 0.3, 3); G.fillStyle = '#E89A2E'; G.fill();
+}
+function iconSpeaker(cx, cy, s, off) {
+  poly([cx - s * 0.42, cy - s * 0.14, cx - s * 0.2, cy - s * 0.14, cx + s * 0.06, cy - s * 0.38,
+        cx + s * 0.06, cy + s * 0.38, cx - s * 0.2, cy + s * 0.14, cx - s * 0.42, cy + s * 0.14], '#fff');
+  if (off) { line([cx + s * 0.18, cy - s * 0.18, cx + s * 0.44, cy + s * 0.18], 7, '#fff'); line([cx + s * 0.44, cy - s * 0.18, cx + s * 0.18, cy + s * 0.18], 7, '#fff'); }
+  else for (const k of [0.22, 0.38]) { G.beginPath(); G.arc(cx + s * 0.04, cy, s * k, -0.9, 0.9); G.lineWidth = 6; G.strokeStyle = '#fff'; G.lineCap = 'round'; G.stroke(); }
+}
+function iconPlay(cx, cy, s) { poly([cx - s * 0.3, cy - s * 0.4, cx + s * 0.42, cy, cx - s * 0.3, cy + s * 0.4], '#fff'); }
+function iconStart(cx, cy, s) { // |◀◀ "back to the very start"
+  rr(cx - s * 0.46, cy - s * 0.36, s * 0.14, s * 0.72, s * 0.05); G.fillStyle = '#fff'; G.fill();
+  poly([cx - s * 0.3, cy, cx + s * 0.06, cy - s * 0.36, cx + s * 0.06, cy + s * 0.36], '#fff');
+  poly([cx + s * 0.04, cy, cx + s * 0.42, cy - s * 0.36, cx + s * 0.42, cy + s * 0.36], '#fff');
+}
+function iconCheck(cx, cy, s, col = '#fff') { line([cx - s * 0.38, cy, cx - s * 0.1, cy + s * 0.3, cx + s * 0.42, cy - s * 0.32], s * 0.18, col); }
+function iconCross(cx, cy, s) { line([cx - s * 0.34, cy - s * 0.34, cx + s * 0.34, cy + s * 0.34], s * 0.18, '#fff'); line([cx + s * 0.34, cy - s * 0.34, cx - s * 0.34, cy + s * 0.34], s * 0.18, '#fff'); }
+function iconBack(cx, cy, s) { // a curved arrow back
+  G.beginPath(); G.arc(cx + s * 0.05, cy + s * 0.05, s * 0.3, -PI * 0.9, PI * 0.5); G.lineWidth = s * 0.15; G.strokeStyle = '#fff'; G.lineCap = 'round'; G.stroke();
+  poly([cx - s * 0.48, cy - s * 0.02, cx - s * 0.1, cy - s * 0.02, cx - s * 0.3, cy - s * 0.38], '#fff');
+}
+function iconTurn(cx, cy, s, dir) { // a round arrow that turns the cake
+  G.save(); G.translate(cx, cy); G.scale(dir, 1);
+  G.beginPath(); G.arc(0, 0, s * 0.32, -PI * 0.8, PI * 0.55); G.lineWidth = s * 0.14; G.strokeStyle = '#fff'; G.lineCap = 'round'; G.stroke();
+  const a = PI * 0.55, x = Math.cos(a) * s * 0.32, y = Math.sin(a) * s * 0.32;
+  G.translate(x, y); G.rotate(a); poly([-s * 0.2, 0, s * 0.2, 0, 0, s * 0.24], '#fff');
+  G.restore();
+}
+/** The hand on the hand button: a palm and four fingers, white with an outline. */
+function iconHand(cx, cy, s) {
+  G.save(); G.translate(cx, cy); G.rotate(-0.12);
+  const fill = '#FFFFFF', lw = s * 0.06;
+  [[-0.27, -0.3, 0.42], [-0.09, -0.4, 0.52], [0.09, -0.38, 0.5], [0.26, -0.28, 0.4]].forEach(([x, y, h]) => { rr(s * (x - 0.075), s * y, s * 0.15, s * h, s * 0.075); fillStroke(fill, lw); });
+  G.save(); G.translate(-s * 0.32, s * 0.1); G.rotate(-0.7); rr(-s * 0.075, -s * 0.22, s * 0.15, s * 0.34, s * 0.075); fillStroke(fill, lw); G.restore();
+  rr(-s * 0.36, -s * 0.06, s * 0.72, s * 0.5, s * 0.2); fillStroke(fill, lw);
+  rr(-s * 0.3, -s * 0.12, s * 0.6, s * 0.3, s * 0.12); G.fillStyle = fill; G.fill();
+  G.restore();
+}
+function drawSticker(x, y, r, k) {
+  starPath(x, y, r, r * 0.86, 0, 14); fillStroke(['#FF8FB8', '#7EC4F5', '#72D9B0', '#FFD95A', '#B48CF0'][k % 5], 4);
+  G.beginPath(); G.arc(x, y, r * 0.7, 0, PI * 2); fillStroke('#FFFDF5', 3);
+  drawCake2D(x, y + r * 0.08, r * 0.95, '#EDB45A', ['#FFFDF7', '#FFC4D6', '#A86E4E'][k % 3]);
+}
+/** A little cake picture: plate, sponge, cream top with drips, a strawberry (or a candle). */
+function drawCake2D(cx, cy, s, spongeCol, creamCol, candle = false) {
+  ell(cx, cy + s * 0.36, s * 0.62, s * 0.12, '#FFFFFF', 0, s * 0.04);
+  rr(cx - s * 0.46, cy - s * 0.12, s * 0.92, s * 0.46, s * 0.08); fillStroke(spongeCol, s * 0.045);
+  G.beginPath(); G.moveTo(cx - s * 0.46, cy - s * 0.02);
+  for (let i = 1; i <= 6; i++) { const x = cx - s * 0.46 + i * s * 0.92 / 6; G.quadraticCurveTo(x - s * 0.077, cy + (i % 2 ? s * 0.14 : s * 0.04), x, cy - s * 0.01); }
+  G.lineTo(cx + s * 0.46, cy - s * 0.14); G.quadraticCurveTo(cx, cy - s * 0.34, cx - s * 0.46, cy - s * 0.14); G.closePath(); fillStroke(creamCol, s * 0.045);
+  if (candle) { rr(cx - s * 0.05, cy - s * 0.58, s * 0.1, s * 0.34, s * 0.03); fillStroke('#FF8FB8', s * 0.035); ell(cx, cy - s * 0.68, s * 0.06, s * 0.1, '#FFB43C', 0, s * 0.03); }
+  else { G.beginPath(); G.moveTo(cx - s * 0.1, cy - s * 0.3); G.quadraticCurveTo(cx, cy - s * 0.02, cx + s * 0.1, cy - s * 0.3); G.quadraticCurveTo(cx, cy - s * 0.42, cx - s * 0.1, cy - s * 0.3); fillStroke('#F0504A', s * 0.035); poly([cx - s * 0.06, cy - s * 0.36, cx, cy - s * 0.46, cx + s * 0.06, cy - s * 0.36], '#4CAF50'); }
+}
+/** A bowl of cream for picking its colour. */
+function drawCreamBowl(cx, cy, s, col) {
+  G.beginPath(); G.moveTo(cx - s * 0.5, cy - s * 0.05); G.quadraticCurveTo(cx - s * 0.48, cy + s * 0.42, cx, cy + s * 0.42); G.quadraticCurveTo(cx + s * 0.48, cy + s * 0.42, cx + s * 0.5, cy - s * 0.05); G.closePath(); fillStroke('#9FD3F2', s * 0.05);
+  G.beginPath(); G.moveTo(cx - s * 0.44, cy - s * 0.05);
+  G.quadraticCurveTo(cx - s * 0.36, cy - s * 0.3, cx - s * 0.12, cy - s * 0.26); G.quadraticCurveTo(cx - s * 0.06, cy - s * 0.5, cx + s * 0.08, cy - s * 0.42);
+  G.quadraticCurveTo(cx + s * 0.16, cy - s * 0.62, cx + s * 0.16, cy - s * 0.3); G.quadraticCurveTo(cx + s * 0.4, cy - s * 0.32, cx + s * 0.44, cy - s * 0.05); G.closePath(); fillStroke(col, s * 0.05);
+  G.beginPath(); G.arc(cx - s * 0.12, cy - s * 0.18, s * 0.08, PI * 1.1, PI * 1.7); G.lineWidth = s * 0.04; G.strokeStyle = 'rgba(255,255,255,0.8)'; G.stroke();
+}
+function drawIcon(cv, cx, cy, s, alpha = 1) { if (!cv) return; G.save(); G.globalAlpha *= alpha; G.drawImage(cv, cx - s / 2, cy - s / 2, s, s); G.restore(); }
+function checkBadge(cx, cy, r) { ell(cx, cy, r, r, '#4DB84A', 0, 4, '#FFFFFF'); iconCheck(cx, cy, r * 1.2); }
+
+// ---- Sound: Web Audio chirps, voice clips, mute ------------------------------------------
+let audio = null, muted = false, noiseBuf = null;
+function startAudio() {
+  if (!audio) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC && !window.GAME_AUDIO) return;
+    const ac = window.GAME_AUDIO || new AC(); // a check may inject one
+    const out = ac.createGain(); out.gain.value = muted ? 0 : tune.volume;
+    out.connect(ac.destination);
+    const voiceOut = ac.createGain(); voiceOut.gain.value = tune.voiceVolume; voiceOut.connect(out);
+    audio = { ac, out, voiceOut };
+    try { const n = ac.sampleRate, b = ac.createBuffer(1, n, n), d = b.getChannelData(0), r = makeRng(3); for (let i = 0; i < n; i++) d[i] = r() * 2 - 1; noiseBuf = b; } catch (e) { noiseBuf = null; }
+    decodeVoices();
+  }
+  if (audio.ac.state === 'suspended' && audio.ac.resume) audio.ac.resume();
+}
+function setMuted(m) {
+  if (window.Reward) Reward.setMuted(m);
+  muted = m; if (audio) { audio.out.gain.value = m ? 0 : tune.volume; audio.voiceOut.gain.value = tune.voiceVolume; }
+  if (m) stopVoice();
+}
+addEventListener('tune', () => setMuted(muted));
+function chirp(f1, f2, dur, type = 'sine', vol = 0.25, delay = 0) {
+  if (!audio || muted || !audio.ac.createOscillator) return;
+  const t = audio.ac.currentTime + delay, o = audio.ac.createOscillator(), g = audio.ac.createGain();
+  o.type = type; o.frequency.setValueAtTime(f1, t); o.frequency.exponentialRampToValueAtTime(f2, t + dur);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.015);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(audio.out); o.start(t); o.stop(t + dur + 0.02);
+}
+function noise(dur, vol, freq, delay = 0, q = 1) {
+  if (!audio || muted || !noiseBuf || !audio.ac.createBiquadFilter) return;
+  const t = audio.ac.currentTime + delay, s = audio.ac.createBufferSource(), f = audio.ac.createBiquadFilter(), g = audio.ac.createGain();
+  s.buffer = noiseBuf; f.type = 'bandpass'; f.frequency.value = freq; f.Q.value = q;
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  s.connect(f).connect(g).connect(audio.out); s.start(t, 0.2); s.stop(t + dur + 0.05);
+}
+const SFX = {
+  tap() { chirp(660, 880, 0.06, 'sine', 0.15); },
+  step() { chirp(200, 130, 0.05, 'sine', 0.07); },
+  door() { chirp(260, 180, 0.22, 'triangle', 0.08); noise(0.15, 0.06, 900); },
+  fridge() { noise(0.25, 0.12, 1800, 0, 0.6); chirp(300, 600, 0.15, 'sine', 0.06, 0.05); },
+  close() { chirp(160, 70, 0.14, 'sine', 0.3); noise(0.06, 0.08, 500); },
+  pick() { chirp(520, 980, 0.1, 'triangle', 0.16); chirp(980, 1300, 0.08, 'sine', 0.08, 0.08); },
+  boing() { chirp(220, 520, 0.18, 'sine', 0.2); chirp(520, 300, 0.12, 'sine', 0.1, 0.16); },
+  crack() { noise(0.05, 0.35, 3200, 0, 2); chirp(1200, 500, 0.05, 'square', 0.05, 0.02); },
+  puff() { noise(0.3, 0.14, 700, 0, 0.5); },
+  plop() { chirp(400, 120, 0.15, 'sine', 0.25); },
+  glug() { [0, 0.12, 0.24, 0.36].forEach((d, i) => chirp(300 - i * 30, 140, 0.1, 'sine', 0.15, d)); },
+  swish() { noise(0.14, 0.12, 2200, 0, 0.8); },
+  click() { chirp(1600, 1400, 0.03, 'square', 0.08); chirp(900, 800, 0.03, 'square', 0.06, 0.05); },
+  hum() { chirp(110, 112, 0.8, 'sawtooth', 0.025); },
+  ding() { chirp(1568, 1560, 1.4, 'sine', 0.28); chirp(2093, 2090, 1.1, 'sine', 0.12, 0.01); chirp(3136, 3130, 0.6, 'sine', 0.05, 0.01); },
+  smear() { noise(0.07, 0.05, 600, 0, 0.7); },
+  pop() { const f = 500 + rng() * 300; chirp(f, f * 1.8, 0.08, 'sine', 0.22); },
+  magic() { [880, 1100, 1320, 1760].forEach((f, i) => chirp(f, f * 1.02, 0.18, 'triangle', 0.1, i * 0.07)); },
+  blow() { noise(0.7, 0.25, 500, 0, 0.4); },
+  fanfare() { [523, 659, 784, 659, 784, 1046].forEach((f, i) => chirp(f, f * 1.01, 0.22, 'triangle', 0.2, i * 0.12)); },
+  /** The birthday tune; returns how long it lasts in seconds. */
+  song() {
+    const N = { G4: 392, A4: 440, B4: 494, C5: 523, D5: 587, E5: 659, F5: 698, G5: 784 };
+    const notes = [['G4', 0.75], ['G4', 0.25], ['A4', 1], ['G4', 1], ['C5', 1], ['B4', 2], ['G4', 0.75], ['G4', 0.25], ['A4', 1], ['G4', 1], ['D5', 1], ['C5', 2],
+      ['G4', 0.75], ['G4', 0.25], ['G5', 1], ['E5', 1], ['C5', 1], ['B4', 1], ['A4', 2], ['F5', 0.75], ['F5', 0.25], ['E5', 1], ['C5', 1], ['D5', 1], ['C5', 2.5]];
+    const beat = 0.34; let t = 0;
+    for (const [n, b] of notes) { chirp(N[n], N[n] * 1.003, b * beat * 0.95, 'triangle', 0.2, t); chirp(N[n] / 2, N[n] / 2, b * beat * 0.9, 'sine', 0.07, t); t += b * beat; }
+    return t;
+  },
+};
+
+// Voice: neural-voice mp3 clips packed in voice.js. A clip that is missing or will not decode
+// falls back to the browser's speech.
+const VOICE_DATA = window.VOICE || {}, VOICE_TEXT = window.VOICE_TEXT || {};
+const clips = {}; // key -> { buf, from, len } with the silence trimmed off both ends
+let voiceSources = [], voiceDecoding = false;
+const VOICE_FIRST = ['hello', 'order_vanilla', 'howMove', 'goPantry', 'hand', 'openPantry', 'got_flour', 'got_sugar', 'goFridge', 'openFridge', 'got_egg', 'got_milk', 'got_butter', 'goCounter'];
+function b64ToBuf(s) { const bin = atob(s), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u.buffer; }
+function trimClip(buf) {
+  const d = buf.getChannelData(0), th = 0.012, pad = Math.round(buf.sampleRate * 0.03);
+  let a = 0, b = d.length - 1;
+  while (a < b && Math.abs(d[a]) < th) a++;
+  while (b > a && Math.abs(d[b]) < th) b--;
+  a = Math.max(0, a - pad); b = Math.min(d.length - 1, b + pad);
+  return { buf, from: a / buf.sampleRate, len: Math.max(0.05, (b - a) / buf.sampleRate) };
+}
+function decodeVoices() { // one clip at a time, the first lines first, so an old tablet never stalls
+  if (voiceDecoding || !audio || !audio.ac.decodeAudioData) return; voiceDecoding = true;
+  const keys = VOICE_FIRST.filter(k => VOICE_DATA[k]).concat(Object.keys(VOICE_DATA).filter(k => !VOICE_FIRST.includes(k)));
+  let i = 0;
+  const next = () => {
+    if (i >= keys.length) return;
+    const k = keys[i++];
+    let done = false;
+    const go = () => { if (!done) { done = true; next(); } };
+    const ok = b => { try { clips[k] = trimClip(b); } catch (e) { /* skip this clip */ } go(); };
+    try {
+      const p = audio.ac.decodeAudioData(b64ToBuf(VOICE_DATA[k]), ok, go);
+      if (p && p.catch) p.catch(go);
+    } catch (e) { go(); }
+  };
+  next();
+}
+let ttsVoice = null, ttsUnlocked = false;
+const canSpeak = 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window;
+function pickVoice() {
+  if (!canSpeak) return;
+  const re = LANG === 'en' ? /^en/i : /^ko/i;
+  const vs = speechSynthesis.getVoices().filter(v => re.test(v.lang));
+  ttsVoice = vs.find(v => /yuna|google|samsung|neural|samantha/i.test(v.name)) || vs[0] || null;
+}
+if (canSpeak) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
+function unlockTTS() { // iOS speaks only after a first utterance inside a tap
+  if (ttsUnlocked || !canSpeak) return; ttsUnlocked = true;
+  try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch (e) { /* clips still play */ }
+}
+function stopVoice() {
+  for (const s of voiceSources) { try { s.stop(); } catch (e) { /* already ended */ } }
+  voiceSources = [];
+  if (canSpeak) { try { speechSynthesis.cancel(); } catch (e) { /* none */ } }
+}
+/** Speaks the clips in order; returns about how long that takes, in seconds. */
+function speak(keys) {
+  keys = keys.filter(k => k && VOICE_TEXT[k] !== undefined);
+  const words = keys.map(k => VOICE_TEXT[k]).join(' ');
+  events.push({ type: 'say', keys: keys.join(','), text: words });
+  stopVoice();
+  const guess = 0.3 + words.length * (LANG === 'en' ? 0.065 : 0.11);
+  if (muted || !keys.length) return guess;
+  if (audio && keys.every(k => clips[k])) {
+    const t0 = audio.ac.currentTime + 0.03; let t = t0;
+    for (const k of keys) {
+      const c = clips[k], src = audio.ac.createBufferSource();
+      src.buffer = c.buf; src.connect(audio.voiceOut); src.start(t, c.from, c.len);
+      voiceSources.push(src); t += c.len + tune.voiceGap;
+    }
+    return t - t0;
+  }
+  if (canSpeak) {
+    try {
+      const u = new SpeechSynthesisUtterance(words);
+      u.lang = LANG === 'en' ? 'en-US' : 'ko-KR'; if (ttsVoice) u.voice = ttsVoice; u.rate = 0.9; u.pitch = 1.15;
+      speechSynthesis.speak(u);
+    } catch (e) { /* silent: the game still plays */ }
+  }
+  return guess;
+}
+
+// ---- Save: stickers and which round is next, in localStorage; nothing leaves the device ----
+function loadSave() {
+  const fresh = { stickers: 0, round: 0 };
+  if (CHECKED) return fresh;
+  try { const s = JSON.parse(localStorage.getItem(SAVE_KEY)); if (s && typeof s.stickers === 'number') return Object.assign(fresh, s); } catch (e) { /* fresh */ }
+  return fresh;
+}
+function persist() { if (CHECKED) return; try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch (e) { /* private mode: play on */ } }
+let save = loadSave();
+const onBoard = () => save.stickers === 0 ? 0 : ((save.stickers - 1) % tune.boardSize) + 1;
+
+// ---- Input: one finger (Pointer Events), plus keys -------------------------------------------
+const down = new Set(), hit = new Set(), taps = [];
+const ptr = { on: false, id: null, x: 0, y: 0, kind: null };
+const pressed = code => hit.has(code);
+addEventListener('keydown', e => {
+  startAudio();
+  if (!e.repeat) { down.add(e.code); hit.add(e.code); }
+  if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
+});
+addEventListener('keyup', e => down.delete(e.code));
+function toLogical(e) { const r = hud.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width * W, y: (e.clientY - r.top) / r.height * H }; }
+hud.addEventListener('pointerdown', e => {
+  e.preventDefault(); startAudio(); unlockTTS();
+  if (ptr.on) return; // one finger at a time
+  ptr.on = true; ptr.id = e.pointerId; ptr.kind = null;
+  try { hud.setPointerCapture(e.pointerId); } catch (err) { /* old browser */ }
+  const p = toLogical(e); ptr.x = p.x; ptr.y = p.y;
+  taps.push(p);
+});
+hud.addEventListener('pointermove', e => { if (ptr.on && e.pointerId === ptr.id) { const p = toLogical(e); ptr.x = p.x; ptr.y = p.y; } });
+function endPointer(e) { if (ptr.on && e.pointerId === ptr.id) ptr.on = false; }
+hud.addEventListener('pointerup', endPointer);
+hud.addEventListener('pointercancel', endPointer);
+addEventListener('blur', () => { down.clear(); ptr.on = false; });
+for (const ev of ['gesturestart', 'dblclick', 'contextmenu', 'selectstart']) document.addEventListener(ev, e => e.preventDefault());
+document.addEventListener('touchmove', e => e.preventDefault(), { passive: false });
+
+// ---- Picking things in 3D ----------------------------------------------------------------
+const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+function rayAt(p) { ndc.set(p.x / W * 2 - 1, -(p.y / H * 2 - 1)); camera.updateMatrixWorld(); ray.setFromCamera(ndc, camera); return ray; }
+function hits(p, objs) { return rayAt(p).intersectObjects(objs, true); }
+const tmpV = new V3();
+/** Where a world point lands on the HUD. */
+function toScreen(v) { tmpV.copy(v).project(camera); return { x: (tmpV.x + 1) / 2 * W, y: (1 - tmpV.y) / 2 * H, z: tmpV.z }; }
+const isIn = (o, root) => { while (o) { if (o === root) return true; o = o.parent; } return false; };
+/** The item under the finger, or the nearest within reach px (a small finger misses a little). */
+function pickItem(p, items, reach = 70) {
+  if (!items.length) return null;
+  const hs = hits(p, items.map(i => i.obj));
+  for (const h of hs) { const it = items.find(i => isIn(h.object, i.obj)); if (it) return it; }
+  let best = null, bd = reach;
+  for (const it of items) { const c = new THREE.Box3().setFromObject(it.obj).getCenter(new V3()), s = toScreen(c), d = Math.hypot(s.x - p.x, s.y - p.y); if (d < bd) { bd = d; best = it; } }
+  return best;
+}
+
+// ---- Layout of the HUD ------------------------------------------------------------------------
+const homeBtn = () => ({ x: 24, y: 22, w: 104, h: 104 });
+const muteBtn = () => ({ x: W - 128, y: 22, w: 104, h: 104 });
+const resetBtn = () => ({ x: W - 256, y: 22, w: 104, h: 104 });
+const inside = (t, R) => t.x >= R.x && t.x <= R.x + R.w && t.y >= R.y && t.y <= R.y + R.h;
+const inCircle = (t, C) => Math.hypot(t.x - C.x, t.y - C.y) <= C.r;
+const padC = () => ({ x: 200, y: H - 200, r: 150 });
+const handC = () => ({ x: W - 175, y: H - 175, r: 115 });
+const backBtn = () => ({ x: 30, y: H - 160, w: 130, h: 130 });
+const startBtn = () => ({ x: W / 2 - 170, y: H - 250, w: 340, h: 170 });
+const creamBtn = i => ({ x: W / 2 - 430 + i * 300, y: H - 250, w: 260, h: 220 });
+const topBtn = i => ({ x: W / 2 - 4 * 116 + i * 116 - 60, y: H - 136, w: 106, h: 106 });
+const doneC = () => ({ x: W - 110, y: H - 96, r: 78 });
+const rotBtn = s => ({ x: s < 0 ? 30 : W - 160, y: Math.round(H * 0.42), w: 130, h: 130 });
+const confirmBtn = i => ({ x: W / 2 - 230 + i * 260, y: H / 2 + 20, w: 200, h: 140 });
+const resultBtn = i => ({ x: W / 2 - 230 + i * 260, y: H - 190, w: 200, h: 150 });
+
+// ---- Stations: where the chef stands, where the camera flies ------------------------------------
+const ST = {
+  pantry:  { spot: [-4.3, -2.4], cam: [[-4.3, 1.95, 1.3], [-4.3, 1.3, -3.6]], arrowY: 2.35 },
+  fridge:  { spot: [-2.0, -2.35], cam: [[-2.0, 1.75, 0.9], [-2.0, 1.15, -3.6]], arrowY: 2.35 },
+  counter: { spot: [0.6, -2.4], cam: [[0.55, 2.35, -1.65], [0.6, 0.95, -3.45]], arrowY: 1.9 },
+  oven:    { spot: [3.2, -2.35], cam: [[3.2, 1.75, -0.85], [3.2, 0.6, -3.5]], arrowY: 1.85 },
+  table:   { spot: [1.3, 0.9], cam: [[2.6, 2.25, 2.45], [2.6, 0.98, 0.85]], arrowY: 2.0 },
+};
+const DIR_KEY = { pantry: 'goPantry', fridge: 'goFridge', counter: 'goCounter', oven: 'goOven', table: 'goTable' };
+const BLOCKS = [{ x: 2.6, z: 0.9, r: 1.05 }, { x: 3.95, z: 0.9, r: 0.5 }, { x: -5.25, z: 2.85, r: 0.35 }, { x: 5.25, z: 2.85, r: 0.35 }];
+
+// ---- Little animations ------------------------------------------------------------------------
+const tweens = [];
+function tween(dur, fn, done) { const w = { t: 0, dur, fn, done }; tweens.push(w); return w; }
+function updateTweens(dt) {
+  for (let i = tweens.length - 1; i >= 0; i--) {
+    const w = tweens[i]; if (!w) continue; w.t += dt; const k = Math.min(1, w.t / w.dur); w.fn(k);
+    if (k >= 1) { tweens.splice(i, 1); if (w.done) w.done(); }
+  }
+}
+/** Runs every waiting animation to its end at once (the ?at= jumps use this). */
+function finishTweens() { for (let n = 0; n < 10 && tweens.length; n++) { const ws = tweens.splice(0); for (const w of ws) { w.fn(1); if (w.done) w.done(); } } }
+const busy = () => tweens.some(w => w.block);
+function blockTween(dur, fn, done) { const w = tween(dur, fn, done); w.block = true; return w; }
+const later = [];
+function after(sec, fn) { later.push({ fn, t: sec }); } // game-time timers (never the real clock)
+function updateLater(dt) { for (let i = later.length - 1; i >= 0; i--) { later[i].t -= dt; if (later[i].t <= 0) { const f = later[i].fn; later.splice(i, 1); f(); } } }
+// particles: puffs, steam, smoke, confetti
+const parts = [];
+const SPARK_TEX = (() => { const c = mk(64, 64), g = c.getContext('2d'); const gr = g.createRadialGradient(32, 32, 2, 32, 32, 30); gr.addColorStop(0, 'rgba(255,255,230,1)'); gr.addColorStop(0.35, 'rgba(255,230,120,0.8)'); gr.addColorStop(1, 'rgba(255,220,100,0)'); g.fillStyle = gr; g.fillRect(0, 0, 64, 64); g.fillStyle = '#FFFFFF'; g.beginPath(); for (let i = 0; i < 8; i++) { const a = i * PI / 4, q = i % 2 ? 6 : 30; g.lineTo(32 + Math.cos(a) * q, 32 + Math.sin(a) * q); } g.fill(); return new THREE.CanvasTexture(c); })();
+function sparkSprite(size = 0.3) { const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: SPARK_TEX, transparent: true, depthWrite: false, depthTest: false })); s.scale.setScalar(size); s.raycast = () => {}; s.renderOrder = 5; return s; }
+function puff(pos, col, n = 10, spread = 0.25, up = 0.6, size = 0.06, life = 0.7) {
+  for (let i = 0; i < n; i++) {
+    const m = new THREE.Mesh(sph(1, 8, 6), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.9, depthWrite: false }));
+    m.position.copy(pos).add(new V3((rng() - 0.5) * spread, rng() * spread * 0.4, (rng() - 0.5) * spread)); m.scale.setScalar(size * (0.6 + rng() * 0.8)); m.raycast = () => {};
+    world.add(m); parts.push({ m, v: new V3((rng() - 0.5) * up, up * (0.4 + rng()), (rng() - 0.5) * up), life, t: 0, g: 0, grow: 1.2 });
+  }
+}
+function confetti(center, n = 70) {
+  const cols = [0xFF6FA8, 0x7EC4F5, 0xFFD23F, 0x72D9B0, 0xB48CF0, 0xFF8A3D];
+  for (let i = 0; i < n; i++) {
+    const m = new THREE.Mesh(geo('conf', () => new THREE.PlaneGeometry(0.06, 0.1)), new THREE.MeshBasicMaterial({ color: cols[i % cols.length], side: THREE.DoubleSide, transparent: true }));
+    m.position.copy(center).add(new V3((rng() - 0.5) * 0.6, 0.2, (rng() - 0.5) * 0.6)); m.raycast = () => {};
+    world.add(m); parts.push({ m, v: new V3((rng() - 0.5) * 3.5, 2.5 + rng() * 2.5, (rng() - 0.5) * 3.5), life: 2.6, t: 0, g: 4.5, spin: new V3(rng() * 8, rng() * 8, rng() * 8), drag: 1.6 });
+  }
+}
+function updateParts(dt) {
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const p = parts[i]; p.t += dt;
+    p.v.y -= p.g * dt; if (p.drag) p.v.multiplyScalar(Math.exp(-p.drag * dt));
+    p.m.position.addScaledVector(p.v, dt);
+    if (p.spin) { p.m.rotation.x += p.spin.x * dt; p.m.rotation.y += p.spin.y * dt; p.m.rotation.z += p.spin.z * dt; }
+    if (p.grow) p.m.scale.multiplyScalar(1 + p.grow * dt);
+    p.m.material.opacity = clamp(1 - p.t / p.life, 0, 1) * 0.9;
+    if (p.t >= p.life) { world.remove(p.m); p.m.material.dispose(); parts.splice(i, 1); }
+  }
+}
+
+// ---- State ------------------------------------------------------------------------------------
+let scene, state;
+let shelfItems = { pantry: [], fridge: [] }, counterItems = [];
+const camPos = new V3(0, 8, 9), camLook = new V3(0, 0.5, -1);
+function reset() {
+  seed = Number(params.get('seed')) || CONFIG.seed;
+  state = { t: 0, mode: 'intro', confirm: false, results: null, sticker: null, rewardFull: false };
+}
+function freshRound() {
+  const round = save.round, recipe = RECIPES[round % RECIPES.length];
+  const order = round + 1 >= tune.orderFrom ? { cream: Object.keys(CREAMS)[Math.floor(rng() * 3)], top: ORDER_TOPPINGS[Math.floor(rng() * ORDER_TOPPINGS.length)] } : null;
+  Object.assign(state, {
+    t: 0, mode: 'intro', round, recipe, order, got: new Set(), where: null, hint: false, sinceRight: 0, leaveT: 0,
+    carry: null, idle: 0, walkPh: 0, stepT: 0, introT: 0, cardPop: {}, near: null, pad: null,
+    batter: { added: 0, phase: 'none', turns: 0, lastAng: null, whiskAng: 0, swishT: 0, auto: 0 },
+    oven: { step: 'empty', t: 0, humT: 0 }, cream: { phase: 'none', color: null, cov: 0, last: null, smearT: 0, auto: 0 },
+    deco: { sel: 'strawberry', placed: [] }, party: { step: 'none', t: 0, at: 0 }, results: null, sticker: null,
+  });
+}
+/** Puts the kitchen back the way it starts: doors shut, shelves stocked, bowl and pan empty, no cake. */
+function resetKitchen() {
+  tweens.length = 0; later.length = 0;
+  for (const k in doors) { doors[k].cur = 0; doors[k].target = 0; }
+  stockShelves();
+  for (const it of counterItems) world.remove(it.obj); counterItems = [];
+  bowl.position.copy(bowl.userData.home); bowl.rotation.set(0, 0, 0); batterTop.visible = false; batterTop.material = mat('#F3EBDD');
+  for (const b of bowl.userData.blobs) bowl.remove(b); bowl.userData.blobs = [];
+  if (panObj.parent !== world) { panObj.parent.remove(panObj); world.add(panObj); }
+  panObj.position.copy(panObj.userData.home); panObj.rotation.set(0, 0, 0); panObj.scale.setScalar(1); panObj.visible = true;
+  panBatter.visible = false; panSponge.visible = false;
+  whisk.position.copy(whisk.userData.home); whisk.rotation.set(0, 0, PI / 2); whisk.visible = true;
+  knob.rotation.z = 0; ovenGlow.material.color.set(0x4A302A); ovenWindow.color.set(0x2A1E1E); ovenWindow.opacity = 0.55;
+  cakeObj.visible = false; cakeObj.position.y = 0.02; turn.rotation.y = 0;
+  clearCream(); borderTop.visible = false; borderBottom.visible = false;
+  while (toppingGroup.children.length) toppingGroup.remove(toppingGroup.children[0]);
+  spatula.visible = false;
+  chef.position.set(0, 0, 1.3); chef.rotation.y = PI; chef.visible = true;
+  hemi.intensity = 1.25; sun.intensity = 1.35; candleLight.intensity = 0;
+}
+function stockShelves() {
+  for (const st of ['pantry', 'fridge']) {
+    for (const it of shelfItems[st]) world.remove(it.obj);
+    const S1 = SHELF[st], R = state.recipe;
+    const keys = [...new Set(R.needs.concat(R.extra))].filter(k => INGR[k].at === st);
+    const slots = shuffle([...Array(9).keys()]);
+    shelfItems[st] = shuffle(keys).map((k, i) => {
+      const s = slots[i], obj = ingModel(k);
+      obj.position.set(S1.x + S1.xs[s % 3], S1.levels[Math.floor(s / 3)] + 0.005, S1.z + 0.02);
+      obj.rotation.y = (rng() - 0.5) * 0.4;
+      const sp = sparkSprite(0.32); sp.position.set(0.12, 0.42, 0.12); sp.visible = false; obj.add(sp);
+      world.add(obj);
+      return { key: k, obj, home: obj.position.clone(), taken: false, wob: 0, sp };
+    });
+  }
+}
+
+// ---- The round: intro, walking, the stations --------------------------------------------------
+function startRound() {
+  freshRound(); resetKitchen();
+  scene = 'play'; state.mode = 'intro';
+  const lines = ['hello', 'order_' + state.recipe.key];
+  if (state.order) lines.push('want_cream_' + state.order.cream, 'want_top_' + state.order.top);
+  state.introT = speak(lines) + 0.6;
+  events.push({ type: 'round', round: state.round, recipe: state.recipe.key, order: state.order });
+}
+function startWalk(lead) {
+  state.mode = 'walk'; state.where = null; chef.visible = true; state.idle = 0;
+  if (lead) speak(lead);
+}
+function skipIntro() { startWalk(state.round === 0 ? ['howMove'] : [DIR_KEY[nextTarget()]]); }
+function neededAt(st) { return state.recipe.needs.filter(k => INGR[k].at === st && !state.got.has(k)); }
+const allGot = () => state.recipe.needs.every(k => state.got.has(k));
+function nextTarget() {
+  if (!allGot()) return neededAt('pantry').length ? 'pantry' : 'fridge';
+  if (state.batter.phase !== 'done') return 'counter';
+  if (state.carry === 'cake' || state.oven.step === 'done') return 'table';
+  return 'oven';
+}
+function speakDir() { speak([DIR_KEY[nextTarget()]]); state.idle = 0; }
+function nearStation() {
+  let best = null, bd = tune.reach;
+  for (const k in ST) { const d = Math.hypot(chef.position.x - ST[k].spot[0], chef.position.z - ST[k].spot[1]); if (d < bd) { bd = d; best = k; } }
+  return best;
+}
+/** The chef pressed the hand button at a station. */
+function interact(st) {
+  state.idle = 0;
+  if (st === 'pantry' || st === 'fridge') { openShelf(st); return; }
+  if (st === 'counter') { if (allGot() && state.batter.phase === 'none') startMix(); else { SFX.boing(); speak(['notYet']); } return; }
+  if (st === 'oven') { if (state.carry === 'pan') startOven(); else { SFX.boing(); speak(['notYet']); } return; }
+  if (st === 'table') { if (state.carry === 'cake') startTable(); else { SFX.boing(); speak(['notYet']); } return; }
+}
+let bearHop = 0;
+function bearJump() { bearHop = 0.5; }
+function bearTalk() {
+  bearJump(); SFX.boing();
+  const lines = ['order_' + state.recipe.key];
+  if (state.order) lines.push('want_cream_' + state.order.cream, 'want_top_' + state.order.top);
+  speak(lines);
+}
+
+// Walking
+function moveVec() {
+  let mx = 0, mz = 0;
+  if (down.has('ArrowLeft') || down.has('KeyA')) mx -= 1;
+  if (down.has('ArrowRight') || down.has('KeyD')) mx += 1;
+  if (down.has('ArrowUp') || down.has('KeyW')) mz -= 1;
+  if (down.has('ArrowDown') || down.has('KeyS')) mz += 1;
+  state.pad = null;
+  if (ptr.on && ptr.kind === 'pad') {
+    const P = padC(); const dx = (ptr.x - P.x) / P.r, dy = (ptr.y - P.y) / P.r, m = Math.hypot(dx, dy);
+    state.pad = { x: dx / Math.max(1, m), y: dy / Math.max(1, m) };
+    if (m > tune.padDead) { const k = Math.min(1, m) / m; mx += dx * k; mz += dy * k; }
+  }
+  const len = Math.hypot(mx, mz); if (len > 1) { mx /= len; mz /= len; }
+  return { mx, mz, len: Math.min(1, len) };
+}
+function updateWalk(dt) {
+  const { mx, mz, len } = moveVec(), u = chef.userData;
+  if (len > 0.08) {
+    const p = chef.position, sp = tune.walkSpeed * len;
+    p.x += mx * sp * dt; p.z += mz * sp * dt;
+    p.x = clamp(p.x, -5.2, 5.2); p.z = clamp(p.z, -2.85, 3.0);
+    for (const c of BLOCKS) { const dx = p.x - c.x, dz = p.z - c.z, d = Math.hypot(dx, dz), m = c.r + 0.3; if (d < m && d > 1e-4) { p.x = c.x + dx / d * m; p.z = c.z + dz / d * m; } }
+    const want = Math.atan2(mx, mz); let da = want - chef.rotation.y; da = Math.atan2(Math.sin(da), Math.cos(da));
+    chef.rotation.y += da * damp(dt, tune.turnSpeed);
+    state.walkPh += dt * 11 * len; state.idle = 0;
+    state.stepT -= dt; if (state.stepT <= 0) { SFX.step(); state.stepT = 0.3; }
+  } else state.walkPh *= Math.exp(-dt * 10);
+  const sw = Math.sin(state.walkPh) * 0.6;
+  u.legL.rotation.x = sw; u.legR.rotation.x = -sw;
+  u.body.position.y = Math.abs(Math.sin(state.walkPh)) * 0.06;
+  if (state.carry) { u.armL.rotation.x = u.armR.rotation.x = -1.25; } else { u.armL.rotation.x = -sw * 0.8; u.armR.rotation.x = sw * 0.8; }
+  state.near = nearStation();
+  state.idle += dt;
+  if (state.idle > 11) speakDir();
+}
+
+// The pantry and the fridge
+function openShelf(st) {
+  state.mode = 'shelf'; state.where = st; doors[st].target = 1; chef.visible = false; state.sinceRight = 0; state.leaveT = 0;
+  if (st === 'fridge') SFX.fridge(); else SFX.door();
+  speak([neededAt(st).length ? (st === 'pantry' ? 'openPantry' : 'openFridge') : 'doneHere']);
+  events.push({ type: 'open', station: st });
+}
+function leaveShelf() {
+  const st = state.where; if (st) doors[st].target = 0; SFX.close();
+  startWalk(); speakDir();
+}
+const hintOn = () => state.round === 0 || state.hint || state.sinceRight > tune.hintAfter;
+function pickIngredient(it) {
+  const k = it.key;
+  if (state.recipe.needs.includes(k) && !state.got.has(k)) {
+    it.taken = true; state.got.add(k); state.sinceRight = 0; state.hint = false; state.cardPop[k] = 0;
+    SFX.pick(); speak(['got_' + k]); it.sp.visible = false;
+    const from = it.obj.position.clone(), to = camera.position.clone().lerp(camLook, 0.35).add(new V3(0, 0.4, 0));
+    tween(0.7, q => { const e = easeOut(q); it.obj.position.lerpVectors(from, to, e); it.obj.position.y += S(q * PI) * 0.4; it.obj.rotation.y += 0.25; it.obj.scale.setScalar(Math.max(0.01, 1 - q * 0.8)); }, () => { it.obj.visible = false; });
+    events.push({ type: 'got', key: k });
+    if (!neededAt(state.where).length) state.leaveT = 1.5;
+  } else {
+    it.wob = 0.7; SFX.boing(); speak([INGR[k].cake ? 'notThis' : 'notCake']); state.hint = true;
+    events.push({ type: 'wrong', key: k });
+  }
+}
+function updateShelf(dt) {
+  state.sinceRight += dt;
+  const on = hintOn();
+  for (const st of ['pantry', 'fridge']) for (const it of shelfItems[st]) {
+    if (it.wob > 0) { it.wob -= dt; it.obj.rotation.z = Math.sin(it.wob * 40) * 0.3 * it.wob; } else if (!it.taken) it.obj.rotation.z = 0;
+    const need = state.recipe.needs.includes(it.key) && !state.got.has(it.key);
+    it.sp.visible = st === state.where && on && need && !it.taken;
+    if (it.sp.visible) { it.sp.scale.setScalar(0.28 + S(state.t * 6 + it.home.x * 3) * 0.08); it.sp.material.rotation = state.t; }
+  }
+  if (state.leaveT > 0) { state.leaveT -= dt; if (state.leaveT <= 0) leaveShelf(); }
+}
+
+// The counter: put things in, whisk round and round, pour
+const ING_COL = { flour: '#FFFFFF', sugar: '#FFFFFF', cocoa: '#6B3E26', egg: '#FFC93C', milk: '#FFFFFF', butter: '#FFE07A', strawberry: '#F0504A' };
+const BOWL_C = new V3(0.55, 1.18, -3.35);
+function startMix() {
+  state.mode = 'mix'; chef.visible = false; state.batter.phase = 'add'; state.batter.added = 0;
+  const n = state.recipe.needs.length;
+  counterItems = state.recipe.needs.map((k, i) => {
+    const obj = ingModel(k), x = 0.6 + (i - (n - 1) / 2) * 0.4;
+    obj.position.set(x, 1.03, -3.85); obj.scale.setScalar(0.85); world.add(obj);
+    const sp = sparkSprite(0.28); sp.position.set(0, 0.5, 0.1); obj.add(sp);
+    return { key: k, obj, used: false, sp };
+  });
+  speak(['mixIn']); events.push({ type: 'mix' });
+}
+function fillLevel(n) { return 0.06 + 0.15 * n; } // batter height in the bowl (n: 0..1 of the way full)
+function bowlRadiusAt(y) { return clamp(0.2 + (y / 0.3) * 0.25, 0.2, 0.44); }
+function addToBowl(it) {
+  if (busy()) return;
+  it.used = true; it.sp.visible = false;
+  const from = it.obj.position.clone(), top = new V3(0.55, 1.75, -3.35), B = state.batter, k = it.key;
+  blockTween(0.9, q => {
+    if (q < 0.55) { const e = ease(q / 0.55); it.obj.position.lerpVectors(from, top, e); it.obj.position.y += S(e * PI) * 0.3; }
+    else it.obj.rotation.z = -lerp(0, 2.2, ease((q - 0.55) / 0.45));
+  }, () => {
+    it.obj.visible = false; B.added++;
+    const n = B.added / state.recipe.needs.length;
+    batterTop.visible = true; const y = fillLevel(n); batterTop.position.y = y; batterTop.scale.setScalar(bowlRadiusAt(y));
+    const at = new V3(0.55, 1.03 + y + 0.05, -3.35);
+    if (k === 'egg') { SFX.crack(); puff(at, 0xFFF7EA, 6, 0.2, 0.5, 0.04, 0.4); }
+    else if (k === 'flour' || k === 'sugar' || k === 'cocoa') { SFX.puff(); puff(at, k === 'cocoa' ? 0x8A5A3A : 0xFFFFFF, 16, 0.4, 0.9, 0.07, 0.9); }
+    else if (k === 'milk') SFX.glug(); else SFX.plop();
+    const b = mesh(sph(0.06, 10, 8), ING_COL[k], bowl, (rng() - 0.5) * 0.3, y + 0.02, (rng() - 0.5) * 0.3); b.scale.y = 0.5;
+    b.userData.r = Math.hypot(b.position.x, b.position.z); b.userData.a = Math.atan2(b.position.z, b.position.x);
+    bowl.userData.blobs.push(b);
+    events.push({ type: 'add', key: k });
+    if (B.added >= state.recipe.needs.length) {
+      B.phase = 'whisk'; B.turns = 0;
+      whisk.rotation.set(0, 0, 0.25); whisk.position.set(0.75, 1.03 + y, -3.35);
+      speak(['whisk']);
+    }
+  });
+}
+function updateMix(dt) {
+  const B = state.batter;
+  for (const it of counterItems) if (!it.used) { it.sp.visible = B.phase === 'add' && !busy(); it.sp.scale.setScalar(0.24 + S(state.t * 6 + it.obj.position.x * 4) * 0.06); }
+  if (B.phase !== 'whisk') return;
+  const C = toScreen(BOWL_C);
+  let turned = 0;
+  if (ptr.on && ptr.kind === 'whisk') {
+    const ang = Math.atan2(ptr.y - C.y, ptr.x - C.x);
+    if (B.lastAng !== null) { let d = ang - B.lastAng; d = Math.atan2(Math.sin(d), Math.cos(d)); if (Math.abs(d) < 1.3) turned = Math.abs(d); B.whiskAng = ang; }
+    B.lastAng = ang;
+  } else B.lastAng = null;
+  if (down.has('ArrowLeft') || down.has('ArrowRight') || down.has('ArrowUp') || down.has('ArrowDown')) { turned += dt * 5; B.whiskAng += dt * 5; }
+  if (B.auto > 0) { const a = Math.min(B.auto, dt * 6); B.auto -= a; turned += a; B.whiskAng += a; }
+  B.turns += turned / (PI * 2);
+  if (turned > 0) { B.swishT -= turned; if (B.swishT <= 0) { SFX.swish(); B.swishT = PI * 0.6; } }
+  const k = clamp(B.turns / tune.whiskTurns, 0, 1), y = batterTop.position.y;
+  whisk.position.set(0.55 + Math.cos(B.whiskAng) * 0.2, 1.03 + y - 0.02, -3.35 + Math.sin(B.whiskAng) * 0.2);
+  whisk.rotation.set(Math.sin(B.whiskAng) * 0.35, 0, -Math.cos(B.whiskAng) * 0.35);
+  batterTop.material = mat(mixHex('#EFE6D6', state.recipe.batter, Math.round(k * 10) / 10));
+  for (const b of bowl.userData.blobs) { b.userData.a += turned * 0.8; b.position.set(Math.cos(b.userData.a) * b.userData.r, y + 0.02, Math.sin(b.userData.a) * b.userData.r); const s = Math.max(0.001, 1 - k); b.scale.set(s, s * 0.5, s); }
+  if (B.turns >= tune.whiskTurns) {
+    B.phase = 'pour'; whisk.visible = false; batterTop.material = mat(state.recipe.batter);
+    for (const b of bowl.userData.blobs) b.visible = false;
+    SFX.magic(); puff(new V3(0.55, 1.4, -3.35), 0xFFF4B0, 10, 0.5, 0.6, 0.05, 0.6);
+    speak(['whiskDone', 'pour']); events.push({ type: 'whisked' });
+  }
+}
+function pour() {
+  if (busy()) return;
+  const B = state.batter, from = bowl.position.clone(), over = new V3(1.2, 1.55, -3.3), r0 = batterTop.scale.x;
+  SFX.glug();
+  blockTween(1.6, q => {
+    if (q < 0.35) bowl.position.lerpVectors(from, over, ease(q / 0.35));
+    else if (q < 0.8) { const e = ease((q - 0.35) / 0.45); bowl.rotation.z = -e * 1.6; panBatter.visible = true; panBatter.position.y = 0.02 + e * 0.07; batterTop.scale.setScalar(r0 * (1 - e * 0.6)); if (e > 0.9) batterTop.visible = false; }
+    else { const e = ease((q - 0.8) / 0.2); bowl.rotation.z = -1.6 * (1 - e); bowl.position.lerpVectors(over, from, e); }
+  }, () => {
+    B.phase = 'done'; batterTop.visible = false; panBatter.visible = true; panBatter.material = mat(state.recipe.batter);
+    for (const it of counterItems) world.remove(it.obj); counterItems = [];
+    state.carry = 'pan'; carryPan(); startWalk(); speakDir(); events.push({ type: 'poured' });
+  });
+}
+/** The pan goes into the chef's hands. */
+function carryPan() {
+  panObj.parent.remove(panObj); chef.userData.hold.add(panObj);
+  panObj.position.set(0, 0, 0.05); panObj.rotation.set(0, 0, 0); panObj.scale.setScalar(0.62); panObj.visible = true;
+}
+function mixAct() {
+  const B = state.batter;
+  if (B.phase === 'add') { const it = counterItems.find(i => !i.used); if (it) addToBowl(it); }
+  else if (B.phase === 'whisk') B.auto += PI * 0.8;
+  else if (B.phase === 'pour') pour();
+}
+function tapMix(p) {
+  const B = state.batter;
+  if (B.phase === 'add') { const it = pickItem(p, counterItems.filter(i => !i.used), 90); if (it) addToBowl(it); }
+  else if (B.phase === 'whisk') { ptr.kind = 'whisk'; B.lastAng = null; }
+  else if (B.phase === 'pour') pour();
+}
+
+// The oven: open, put the pan in, close, turn the dial, wait, ding, open, take it out
+function startOven() {
+  state.mode = 'oven'; chef.visible = false; doors.oven.target = 1; SFX.door();
+  state.oven.step = 'put';
+  const wp = new V3(); panObj.getWorldPosition(wp);
+  panObj.parent.remove(panObj); world.add(panObj); panObj.position.copy(wp); panObj.scale.setScalar(0.8);
+  const from = wp.clone(), to = new V3(3.2, 1.05, -2.55);
+  tween(0.6, q => panObj.position.lerpVectors(from, to, ease(q)));
+  state.carry = null;
+  speak(['ovenOpen']); events.push({ type: 'oven', step: 'put' });
+}
+function ovenAct() {
+  if (busy()) return;
+  const O = state.oven;
+  if (O.step === 'put') {
+    const from = panObj.position.clone(), to = new V3(3.2, 0.44, -3.62);
+    SFX.tap();
+    blockTween(0.9, q => { const e = ease(q); panObj.position.lerpVectors(from, to, e); panObj.position.y += S(e * PI) * 0.15; panObj.scale.setScalar(lerp(0.8, 1, e)); },
+      () => { O.step = 'close'; speak(['ovenPut']); events.push({ type: 'oven', step: 'close' }); });
+  } else if (O.step === 'close') {
+    doors.oven.target = 0; SFX.close(); O.step = 'knob';
+    blockTween(0.5, () => {}, () => { speak(['ovenKnob']); events.push({ type: 'oven', step: 'knob' }); });
+  } else if (O.step === 'knob') {
+    SFX.click();
+    blockTween(0.5, q => { knob.rotation.z = -ease(q) * PI * 0.75; }, () => {
+      O.step = 'bake'; O.t = 0; panSponge.visible = true; panSponge.scale.y = 0.25; panSponge.position.y = 0.05; panBatter.visible = false;
+      panSponge.material = mat(state.recipe.batter);
+      speak(['baking']); events.push({ type: 'oven', step: 'bake' });
+    });
+  } else if (O.step === 'ding') {
+    doors.oven.target = 1; SFX.door(); O.step = 'take';
+    puff(new V3(3.2, 1.0, -2.9), 0xFFFFFF, 10, 0.6, 0.5, 0.08, 1.2);
+    blockTween(0.5, () => {}, () => { speak(['ovenTake']); events.push({ type: 'oven', step: 'take' }); });
+  } else if (O.step === 'take') {
+    const from = panObj.position.clone(), to = new V3(3.2, 1.3, -2.3);
+    SFX.pick();
+    blockTween(0.8, q => panObj.position.lerpVectors(from, to, ease(q)), () => {
+      O.step = 'done'; state.carry = 'cake'; doors.oven.target = 0; SFX.close(); knob.rotation.z = 0;
+      carryPan(); startWalk(); speakDir(); events.push({ type: 'baked' });
+    });
+  }
+}
+function updateOven(dt) {
+  const O = state.oven;
+  if (O.step !== 'bake') return;
+  O.t += dt; const k = clamp(O.t / tune.bakeTime, 0, 1), e = easeOut(k);
+  panSponge.scale.y = lerp(0.25, 1, e); panSponge.position.y = 0.2 * panSponge.scale.y;
+  panSponge.material = mat(mixHex(state.recipe.batter, state.recipe.sponge, Math.round(k * 10) / 10));
+  const glow = 0.6 + S(O.t * 5) * 0.15;
+  ovenGlow.material.color.setRGB(1 * glow, 0.55 * glow, 0.2 * glow);
+  ovenWindow.color.setRGB(0.9 * glow, 0.5 * glow, 0.2 * glow); ovenWindow.opacity = 0.35;
+  O.humT -= dt; if (O.humT <= 0) { SFX.hum(); O.humT = 0.8; }
+  if (k >= 1) {
+    O.step = 'ding'; SFX.ding(); speak(['ding']);
+    ovenGlow.material.color.set(0x4A302A); ovenWindow.color.set(0x2A1E1E); ovenWindow.opacity = 0.55;
+    puff(new V3(3.2, 1.2, -3.0), 0xFFFFFF, 8, 0.6, 0.4, 0.08, 1.2);
+    events.push({ type: 'oven', step: 'ding' });
+  }
+}
+
+// The decorating table: pick a cream, rub it on, then toppings
+function startTable() {
+  state.mode = 'table'; chef.visible = false; state.carry = null;
+  panObj.parent.remove(panObj); world.add(panObj); panObj.visible = false;
+  sponge.material = mat(state.recipe.sponge); cakeObj.visible = true; clearCream();
+  cakeObj.position.y = 0.8;
+  blockTween(0.6, q => { cakeObj.position.y = 0.02 + (1 - easeOut(q)) * 0.8; }, () => SFX.plop());
+  state.cream.phase = 'pick';
+  speak(state.order ? ['creamPick', 'want_cream_' + state.order.cream] : ['creamPick']);
+  events.push({ type: 'table' });
+}
+let covTop, covSide, covTopTotal = 0;
+function clearCream() {
+  for (const k of ['top', 'side']) { const c = creamCanvas[k]; c.getContext('2d').clearRect(0, 0, c.width, c.height); creamTex[k].needsUpdate = true; }
+  covTop = new Uint8Array(24 * 24); covSide = new Uint8Array(48 * 8); covTopTotal = 0;
+  for (let y = 0; y < 24; y++) for (let x = 0; x < 24; x++) { if (Math.hypot(x + 0.5 - 12, y + 0.5 - 12) < 11.5) covTopTotal++; else covTop[y * 24 + x] = 2; } // 2: outside the disc
+  if (state && state.cream) state.cream.cov = 0;
+}
+function chooseCream(key) {
+  const C = state.cream; C.color = key; C.phase = 'spread'; C.last = null;
+  const bc = key === 'white' ? '#FFFDF7' : shade(CREAMS[key], 0.94);
+  for (const m of [...borderTop.children, ...borderBottom.children]) m.material = mat(bc);
+  SFX.pop(); bearJump();
+  speak(['creamSpread']); events.push({ type: 'cream', color: key });
+}
+/** Paints a dab of cream at a spot on the top (u, v in 0..1) or the side. */
+function dab(which, u, v) {
+  const c = creamCanvas[which], g = c.getContext('2d'), col = CREAMS[state.cream.color];
+  const bw = tune.brush * CAKE_R * 2; // metres
+  if (which === 'top') {
+    const x = u * 256, y = (1 - v) * 256, r = bw / (CAKE_R * 2) * 256;
+    g.fillStyle = col; g.beginPath(); g.arc(x, y, r, 0, PI * 2); g.fill();
+    g.strokeStyle = 'rgba(255,255,255,0.35)'; g.lineWidth = r * 0.18; g.beginPath(); const a0 = rng() * 6; g.arc(x, y, r * 0.55, a0, a0 + 2); g.stroke();
+    const cx = Math.floor(u * 24), cy = Math.floor((1 - v) * 24), cr = Math.ceil(r / 256 * 24);
+    for (let yy = cy - cr; yy <= cy + cr; yy++) for (let xx = cx - cr; xx <= cx + cr; xx++) if (xx >= 0 && yy >= 0 && xx < 24 && yy < 24 && Math.hypot(xx - cx, yy - cy) <= cr && covTop[yy * 24 + xx] === 0) covTop[yy * 24 + xx] = 1;
+  } else {
+    const circum = PI * 2 * CAKE_R, rx = bw / circum * 512, ry = bw / CAKE_H * 128 * 0.6;
+    for (const off of [-512, 0, 512]) { const x = u * 512 + off, y = (1 - v) * 128; g.fillStyle = col; g.beginPath(); g.ellipse(x, y, rx, ry, 0, 0, PI * 2); g.fill(); g.strokeStyle = 'rgba(255,255,255,0.35)'; g.lineWidth = ry * 0.15; g.beginPath(); const a0 = rng() * 6; g.ellipse(x, y, rx * 0.6, ry * 0.5, 0, a0, a0 + 2); g.stroke(); }
+    const cx = Math.floor(u * 48), cy = Math.floor((1 - v) * 8), crx = Math.ceil(rx / 512 * 48), cry = Math.max(1, Math.ceil(ry / 128 * 8));
+    for (let yy = cy - cry; yy <= cy + cry; yy++) for (let xx = cx - crx; xx <= cx + crx; xx++) { const X = ((xx % 48) + 48) % 48; if (yy >= 0 && yy < 8) covSide[yy * 48 + X] = 1; }
+  }
+  creamTex[which].needsUpdate = true;
+}
+function coverage() {
+  let a = 0; for (let i = 0; i < covTop.length; i++) if (covTop[i] === 1) a++;
+  let b = 0; for (let i = 0; i < covSide.length; i++) if (covSide[i]) b++;
+  return (a + b) / (covTopTotal + covSide.length);
+}
+function paintAt(p) {
+  const hs = hits(p, [creamTop, creamSide]);
+  if (!hs.length) { state.cream.last = null; spatula.visible = false; return; }
+  const h = hs[0], which = h.object.userData.cream, uv = h.uv;
+  spatula.visible = true; spatula.position.copy(h.point).add(new V3(0, 0.05, 0));
+  spatula.lookAt(camera.position.x, spatula.position.y, camera.position.z); spatula.rotateY(PI);
+  if (!uv) return;
+  const L = state.cream.last;
+  if (L && L.which === which) { // fill the gap between this step's spot and the last
+    let du = uv.x - L.u; if (which === 'side') du -= Math.round(du);
+    const dv = uv.y - L.v, n = Math.min(8, Math.ceil(Math.hypot(du * (which === 'side' ? 4 : 1), dv) / 0.04));
+    for (let i = 1; i <= n; i++) dab(which, (L.u + du * i / n + 1) % 1, L.v + dv * i / n);
+  } else dab(which, uv.x, uv.y);
+  state.cream.last = { which, u: uv.x, v: uv.y };
+  state.cream.smearT -= 1; if (state.cream.smearT <= 0) { SFX.smear(); state.cream.smearT = 6; }
+}
+function finishCream() {
+  const C = state.cream; C.phase = 'smooth'; spatula.visible = false;
+  SFX.magic(); events.push({ type: 'creamDone', cov: C.cov });
+  blockTween(0.7, () => {
+    for (const k of ['top', 'side']) { const c = creamCanvas[k], g = c.getContext('2d'); g.globalAlpha = 0.25; g.fillStyle = CREAMS[C.color]; g.fillRect(0, 0, c.width, c.height); g.globalAlpha = 1; creamTex[k].needsUpdate = true; }
+  }, () => {
+    for (const k of ['top', 'side']) {
+      const c = creamCanvas[k], g = c.getContext('2d'); g.fillStyle = CREAMS[C.color]; g.fillRect(0, 0, c.width, c.height);
+      g.strokeStyle = 'rgba(255,255,255,0.3)'; g.lineWidth = 3;
+      for (let i = 0; i < 6; i++) { g.beginPath(); if (k === 'top') g.arc(128, 128, 20 + i * 18, 0, PI * 2); else { g.moveTo(0, 20 + i * 18); g.lineTo(512, 20 + i * 18); } g.stroke(); }
+      creamTex[k].needsUpdate = true;
+    }
+    borderTop.visible = true; borderBottom.visible = true;
+    const bp = new V3(); cakeObj.getWorldPosition(bp); puff(bp.add(new V3(0, 0.5, 0)), 0xFFF4B0, 14, 0.9, 0.8, 0.05, 0.8);
+    C.phase = 'done'; state.deco.sel = state.order ? state.order.top : 'strawberry';
+    speak(['creamDone', 'decorate']);
+  });
+}
+function updateTable(dt) {
+  const C = state.cream;
+  if (C.phase === 'spread') {
+    turn.rotation.y += tune.spinSpeed * dt;
+    if (ptr.on && ptr.kind === 'cream') paintAt(ptr); else { C.last = null; spatula.visible = false; }
+    if (C.auto > 0) { C.auto -= 1; const top = rng() < 0.4; dab(top ? 'top' : 'side', rng(), top ? rng() : rng() * 0.9 + 0.05); }
+    C.cov = coverage();
+    if (C.cov >= tune.creamDone) finishCream();
+  } else if (C.phase === 'done') {
+    let v = 0;
+    if (ptr.on && ptr.kind === 'rotL') v = -1.6; else if (ptr.on && ptr.kind === 'rotR') v = 1.6;
+    if (ptr.on && ptr.kind === 'spin') { if (state.spinLast !== undefined) v = (ptr.x - state.spinLast) / dt * 0.006; state.spinLast = ptr.x; } else state.spinLast = undefined;
+    if (down.has('ArrowLeft')) v = -1.6; if (down.has('ArrowRight')) v = 1.6;
+    turn.rotation.y += v * dt;
+  }
+}
+/** Puts the chosen topping where the finger hit the cake (local point, outward normal). */
+function placeTopping(kind, lp, n) {
+  const UP = new V3(0, 1, 0);
+  if (kind === 'candle' && n.y < 0.5) { const a = Math.atan2(lp.z, lp.x); lp.set(Math.cos(a) * CAKE_R * 0.72, CAKE_H + 0.012, Math.sin(a) * CAKE_R * 0.72); n.set(0, 1, 0); }
+  const t = topModel(kind, rng); t.position.copy(lp).addScaledVector(n, 0.004);
+  t.quaternion.setFromUnitVectors(UP, n); t.rotateY(rng() * PI * 2);
+  t.userData.kind = kind; t.userData.pop = 0; t.scale.setScalar(0.01);
+  noRay(t); toppingGroup.add(t); state.deco.placed.push(kind);
+  while (toppingGroup.children.length > tune.maxToppings) toppingGroup.remove(toppingGroup.children[0]);
+  SFX.pop(); if (state.order && kind === state.order.top) bearJump();
+  events.push({ type: 'topping', kind, count: state.deco.placed.length });
+}
+function tapCakeTopping(p) {
+  const hs = hits(p, [creamTop, creamSide, sponge]);
+  if (!hs.length) return false;
+  const h = hs[0], lp = cakeObj.worldToLocal(h.point.clone());
+  const n = h.object === creamTop || lp.y > CAKE_H - 0.01 ? new V3(0, 1, 0) : new V3(lp.x, 0, lp.z).normalize();
+  if (n.y > 0.5) lp.y = CAKE_H + 0.012; else { const r = CAKE_R + 0.014, a = Math.atan2(lp.z, lp.x); lp.x = Math.cos(a) * r; lp.z = Math.sin(a) * r; }
+  placeTopping(state.deco.sel, lp, n);
+  return true;
+}
+function tapTable(p) {
+  const C = state.cream;
+  if (C.phase === 'pick') { Object.keys(CREAMS).forEach((k, i) => { if (inside(p, creamBtn(i))) chooseCream(k); }); return; }
+  if (C.phase === 'spread') { ptr.kind = 'cream'; return; }
+  if (C.phase !== 'done') return;
+  for (let i = 0; i < TOPPINGS.length; i++) if (inside(p, topBtn(i))) { state.deco.sel = TOPPINGS[i]; SFX.tap(); return; }
+  if (inCircle(p, doneC())) { if (state.deco.placed.length >= tune.minToppings) startParty(); else { SFX.boing(); speak(['decorate']); } return; }
+  if (inside(p, rotBtn(-1))) { ptr.kind = 'rotL'; return; }
+  if (inside(p, rotBtn(1))) { ptr.kind = 'rotR'; return; }
+  if (!tapCakeTopping(p)) ptr.kind = 'spin';
+}
+function tableAct() {
+  const C = state.cream;
+  if (C.phase === 'pick') chooseCream(state.order ? state.order.cream : 'white');
+  else if (C.phase === 'spread') C.auto += 30;
+  else if (C.phase === 'done') {
+    if (state.deco.placed.length >= tune.minToppings + 2) { startParty(); return; }
+    const a = rng() * PI * 2, d = Math.sqrt(rng()) * CAKE_R * 0.75;
+    placeTopping(state.deco.sel, new V3(Math.cos(a) * d, CAKE_H + 0.012, Math.sin(a) * d), new V3(0, 1, 0));
+    state.deco.sel = TOPPINGS[(TOPPINGS.indexOf(state.deco.sel) + 1) % TOPPINGS.length];
+  }
+}
+
+// The party: lights down, candles, the song, blow them out, a sticker
+function orderMet() { return !!state.order && state.cream.color === state.order.cream && state.deco.placed.includes(state.order.top); }
+function startParty() {
+  state.mode = 'party'; const P = state.party; P.step = 'show'; P.t = 0;
+  if (!toppingGroup.children.some(t => t.userData.kind === 'candle')) {
+    for (let i = 0; i < 3; i++) { const a = i / 3 * PI * 2 + 0.5; placeTopping('candle', new V3(Math.cos(a) * 0.18, CAKE_H + 0.012, Math.sin(a) * 0.18), new V3(0, 1, 0)); }
+  }
+  for (const t of toppingGroup.children) if (t.userData.flame) t.userData.flame.visible = true;
+  chef.visible = true; chef.position.set(1.75, 0, -0.1); chef.rotation.y = 0.6; state.carry = null;
+  SFX.fanfare();
+  const lines = ['party', 'bearWow']; if (orderMet()) lines.push('bearLove');
+  P.at = speak(lines) + 0.4;
+  events.push({ type: 'party', orderMet: orderMet() });
+}
+function updateParty(dt) {
+  const P = state.party; P.t += dt;
+  const dim = P.step === 'show' || P.step === 'song' || P.step === 'blow';
+  hemi.intensity = lerp(hemi.intensity, dim ? 0.45 : 1.25, damp(dt, 3)); sun.intensity = lerp(sun.intensity, dim ? 0.35 : 1.35, damp(dt, 3));
+  const cp = new V3(); cakeObj.getWorldPosition(cp); candleLight.position.copy(cp).add(new V3(0, 0.9, 0));
+  candleLight.intensity = lerp(candleLight.intensity, dim ? 2.2 + S(P.t * 13) * 0.3 : 0, damp(dt, 4));
+  for (const t of toppingGroup.children) if (t.userData.flame && t.userData.flame.visible) t.userData.flame.scale.set(1, 1 + S(P.t * 17 + t.position.x * 20) * 0.15, 1);
+  const cu = chef.userData; cu.armL.rotation.x = cu.armR.rotation.x = 0;
+  if (P.step === 'song') { cu.armR.rotation.z = 2.4 + S(P.t * 6) * 0.4; cu.armL.rotation.z = -2.4 - S(P.t * 6) * 0.4; } else { cu.armR.rotation.z = 0; cu.armL.rotation.z = 0; }
+  if (P.step === 'show' && P.t > P.at) { P.step = 'song'; P.t = 0; P.at = SFX.song() + 0.3; }
+  else if (P.step === 'song' && P.t > P.at) { P.step = 'blow'; P.t = 0; speak(['blow']); }
+  else if (P.step === 'out' && P.t > 2.6 && !state.results) showResults();
+}
+function blowOut() {
+  const P = state.party; if (P.step !== 'blow') return;
+  P.step = 'out'; P.t = 0; SFX.blow();
+  for (const t of toppingGroup.children) if (t.userData.flame && t.userData.flame.visible) { t.userData.flame.visible = false; const wp = new V3(); t.userData.flame.getWorldPosition(wp); puff(wp, 0xDDDDDD, 4, 0.05, 0.3, 0.025, 1.0); }
+  const cp = new V3(); cakeObj.getWorldPosition(cp); confetti(cp.add(new V3(0, 0.6, 0)));
+  after(0.5, () => SFX.fanfare());
+  speak(['yay', 'sticker']); bearJump(); earnSticker();
+}
+function earnSticker() {
+  save.stickers += 1; save.round += 1; persist();
+  state.rewardFull = !!(window.Reward && Reward.earn(GAME_ID, { board: tune.boardSize, total: save.stickers }).full);
+  state.sticker = { k: save.stickers - 1, t: 0 };
+  events.push({ type: 'sticker', stickers: save.stickers, full: state.rewardFull });
+}
+const PHOTO_CAM = new THREE.PerspectiveCamera(36, 4 / 3, 0.1, 30);
+function cakePhoto() { // a picture of the finished cake, taken with its own camera
+  const w = 400, h = 300, rt = new THREE.WebGLRenderTarget(w, h);
+  const cp = new V3(); cakeObj.getWorldPosition(cp);
+  PHOTO_CAM.position.copy(cp).add(new V3(-0.35, 0.95, 1.25)); PHOTO_CAM.lookAt(cp.x, cp.y + 0.22, cp.z);
+  const vis = chef.visible; chef.visible = false;
+  renderer.setRenderTarget(rt); renderer.clear(); renderer.render(world, PHOTO_CAM);
+  const px = new Uint8Array(w * h * 4); renderer.readRenderTargetPixels(rt, 0, 0, w, h, px);
+  renderer.setRenderTarget(null); rt.dispose(); chef.visible = vis;
+  const cv = mk(w, h), g = cv.getContext('2d'), im = g.createImageData(w, h);
+  for (let y = 0; y < h; y++) im.data.set(px.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4);
+  g.putImageData(im, 0, 0); return cv;
+}
+function showResults() {
+  hemi.intensity = 1.25; sun.intensity = 1.35; candleLight.intensity = 0;
+  state.results = { t: 0, heart: orderMet(), photo: cakePhoto() };
+  speak(['again']); events.push({ type: 'results', heart: state.results.heart });
+}
+function nextRound() { stopVoice(); SFX.tap(); startRound(); }
+
+// ---- Taps and the hand button ------------------------------------------------------------------
+function goHome() {
+  stopVoice(); SFX.tap();
+  if (scene === 'title') { events.push({ type: 'hub' }); if (!CHECKED) location.href = HUB_URL; }
+  else toTitle();
+}
+function toTitle() {
+  scene = 'title'; state.confirm = false; state.results = null; state.t = 0;
+  for (const k in doors) doors[k].target = 0;
+  chef.visible = true; chef.position.set(0, 0, 1.3); chef.rotation.y = 0; spatula.visible = false;
+  hemi.intensity = 1.25; sun.intensity = 1.35; candleLight.intensity = 0;
+  speak(['title']);
+}
+function startGame() { SFX.tap(); startRound(); }
+function act() {
+  if (scene === 'title') { if (!state.confirm) startGame(); return; }
+  if (state.results) { if (state.results.t > 0.8) nextRound(); return; }
+  switch (state.mode) {
+    case 'intro': skipIntro(); break;
+    case 'walk': { const s = nearStation(); if (s) interact(s); else { SFX.boing(); speakDir(); } break; }
+    case 'shelf': { const it = shelfItems[state.where].find(i => !i.taken && state.recipe.needs.includes(i.key) && !state.got.has(i.key)); if (it) pickIngredient(it); else leaveShelf(); break; }
+    case 'mix': mixAct(); break;
+    case 'oven': ovenAct(); break;
+    case 'table': tableAct(); break;
+    case 'party': blowOut(); break;
+  }
+}
+const handShown = () => scene === 'play' && !state.results && (state.mode === 'walk' || (state.mode === 'mix' && state.batter.phase !== 'whisk') || (state.mode === 'oven' && state.oven.step !== 'bake') || (state.mode === 'party' && state.party.step === 'blow'));
+function handleTap(p) {
+  if (scene === 'title') {
+    if (state.confirm) {
+      if (inside(p, confirmBtn(0))) { state.confirm = false; resetProgress(); SFX.fanfare(); speak(['resetDone']); }
+      else if (inside(p, confirmBtn(1))) { state.confirm = false; SFX.tap(); stopVoice(); }
+      return;
+    }
+    if (inside(p, muteBtn())) { setMuted(!muted); SFX.tap(); return; }
+    if (inside(p, homeBtn())) { goHome(); return; }
+    if (inside(p, resetBtn())) { SFX.tap(); state.confirm = true; speak(['resetAsk']); return; }
+    if (inside(p, startBtn())) startGame();
+    return;
+  }
+  if (scene !== 'play') return;
+  if (inside(p, muteBtn())) { setMuted(!muted); SFX.tap(); return; }
+  if (inside(p, homeBtn())) { goHome(); return; }
+  if (state.results) {
+    if (state.results.t < 0.8) return;
+    if (inside(p, resultBtn(0))) nextRound();
+    else if (inside(p, resultBtn(1))) { stopVoice(); SFX.tap(); toTitle(); }
+    return;
+  }
+  const m = state.mode;
+  if (m === 'intro') { skipIntro(); return; }
+  if (handShown() && inCircle(p, handC())) { act(); return; }
+  if (m === 'walk') {
+    const P = padC(); if (Math.hypot(p.x - P.x, p.y - P.y) < P.r * 1.25) { ptr.kind = 'pad'; return; }
+    const hs = hits(p, [bear, ...pickable.stations]);
+    if (hs.length) {
+      const o = hs[0].object;
+      if (o.userData.bearPart) bearTalk();
+      else if (o.userData.station && state.near === o.userData.station) interact(o.userData.station);
+    }
+    return;
+  }
+  if (m === 'shelf') {
+    if (inside(p, backBtn())) { leaveShelf(); return; }
+    const it = pickItem(p, shelfItems[state.where].filter(i => !i.taken)); if (it) pickIngredient(it);
+    return;
+  }
+  if (m === 'mix') { tapMix(p); return; }
+  if (m === 'oven') { if (state.oven.step !== 'bake' && hits(p, [panObj, ...pickable.stations.filter(s => s.userData.station === 'oven')]).length) ovenAct(); return; }
+  if (m === 'table') { tapTable(p); return; }
+  if (m === 'party' && state.party.step === 'blow' && hits(p, [cakeObj]).length) blowOut();
+}
+function resetProgress() {
+  save = { stickers: 0, round: 0 };
+  if (window.Reward) Reward.reset(GAME_ID);
+  if (!CHECKED) { try { localStorage.removeItem(SAVE_KEY); } catch (e) { /* private mode */ } }
+  events.push({ type: 'reset' });
+}
+
+// ---- Camera ------------------------------------------------------------------------------------
+function camGoal() {
+  const asp = W / H, k = Math.pow(clamp(1.62 / asp, 1, 1.4), 0.85);
+  let pos, look;
+  if (scene === 'title') {
+    const a = S(state.t * 0.15) * 0.35;
+    look = new V3(0, 1.0, -1.2); pos = new V3(Math.sin(a) * 8.5, 5.2, -1.2 + Math.cos(a) * 8.5);
+  } else if (state.mode === 'intro') { look = new V3(3.7, 1.15, 0.8); pos = new V3(1.9, 2.1, 3.4); }
+  else if (state.mode === 'party') { look = new V3(2.9, 1.05, 0.8); pos = new V3(1.7, 2.3, 3.6); }
+  else if (state.mode === 'walk') {
+    const c = chef.position, T = new V3(clamp(c.x * 0.5, -2.3, 2.3), 0, clamp(c.z * 0.3 - 0.8, -1.7, 0.2));
+    look = T.clone().add(new V3(0, 0.7, -0.5)); pos = T.clone().add(new V3(0, 7.3, 7.0));
+  } else {
+    const st = state.mode === 'shelf' ? state.where : state.mode === 'mix' ? 'counter' : state.mode;
+    const c = ST[st].cam; pos = new V3(...c[0]); look = new V3(...c[1]);
+  }
+  pos.sub(look).multiplyScalar(k).add(look);
+  return { pos, look };
+}
+function updateCamera(dt, snap) {
+  const { pos, look } = camGoal(), rate = scene === 'play' && state.mode === 'walk' ? tune.camFollow : tune.camZoom;
+  const f = snap ? 1 : damp(dt, rate);
+  camPos.lerp(pos, f); camLook.lerp(look, f);
+  camera.position.copy(camPos); camera.lookAt(camLook);
+}
+
+// ---- World updates every step ---------------------------------------------------------------------
+function updateWorld(dt) {
+  for (const k in doors) {
+    const d = doors[k], sp = dt / tune.doorTime;
+    d.cur = d.target > d.cur ? Math.min(d.target, d.cur + sp) : Math.max(d.target, d.cur - sp);
+    const a = (d.target > 0 ? backOut(d.cur) : ease(d.cur)) * d.max;
+    for (const p of d.pivots) p.g.rotation[p.axis] = p.sign * a;
+  }
+  // bear: breathes, bobs while talking, hops when happy
+  const u = bear.userData; bearHop = Math.max(0, bearHop - dt);
+  const talking = state.mode === 'intro' || (state.party && state.party.step === 'song');
+  u.body.position.y = (bearHop > 0 ? Math.abs(S(bearHop * PI * 4)) * 0.25 : 0) + S(state.t * 2) * 0.015;
+  u.head.rotation.z = S(state.t * (talking ? 6 : 1.5)) * 0.08;
+  u.armR.rotation.z = talking || bearHop > 0 ? -2.2 + S(state.t * 10) * 0.4 : -0.2;
+  u.armL.rotation.z = bearHop > 0 ? 2.2 - S(state.t * 10) * 0.4 : 0.2;
+  // the guide arrow over the next station
+  const show = scene === 'play' && state.mode === 'walk';
+  arrow.visible = show;
+  if (show) { const nt = nextTarget(), st = ST[nt]; arrow.position.set(nt === 'table' ? 2.6 : st.spot[0], st.arrowY + Math.abs(S(state.t * 4)) * 0.3, nt === 'table' ? 0.9 : st.spot[1] - 0.55); arrow.rotation.y = state.t * 2; }
+  if (scene === 'title') { const cu = chef.userData; cu.armR.rotation.z = 2.4 + S(state.t * 6) * 0.4; cu.armR.rotation.x = 0; cu.body.position.y = Math.abs(S(state.t * 3)) * 0.05; }
+  else if (state.mode !== 'party') { const cu = chef.userData; cu.armR.rotation.z = 0; cu.armL.rotation.z = 0; }
+  // toppings pop in with a bounce
+  for (const t of toppingGroup.children) if (t.userData.pop !== undefined && t.userData.pop < 1) { t.userData.pop = Math.min(1, t.userData.pop + dt * 4); t.scale.setScalar(Math.max(0.01, backOut(t.userData.pop))); }
+  updateTweens(dt); updateParts(dt); updateLater(dt);
+}
+
+// ---- Updates per scene ----------------------------------------------------------------------------
+function updatePlay(dt) {
+  state.t += dt;
+  for (const p of taps) handleTap(p); taps.length = 0;
+  if (scene !== 'play') { updateWorld(dt); updateCamera(dt); return; }
+  if (state.results) { state.results.t += dt; if (state.sticker) state.sticker.t += dt; if (pressed('Enter') || pressed('Space')) act(); }
+  else {
+    if (pressed('Space') || pressed('Enter')) act();
+    if (state.mode === 'intro') { state.introT -= dt; if (state.introT <= 0) skipIntro(); }
+    else if (state.mode === 'walk') updateWalk(dt);
+    else if (state.mode === 'shelf') updateShelf(dt);
+    else if (state.mode === 'mix') updateMix(dt);
+    else if (state.mode === 'oven') updateOven(dt);
+    else if (state.mode === 'table') updateTable(dt);
+    else if (state.mode === 'party') updateParty(dt);
+    if (state.mode !== 'walk') state.near = null;
+  }
+  if (state.mode !== 'walk') { const cu = chef.userData; cu.legL.rotation.x = cu.legR.rotation.x = 0; cu.body.position.y = 0; }
+  for (const k in state.cardPop) state.cardPop[k] += dt;
+  updateWorld(dt); updateCamera(dt);
+}
+function updateTitle(dt) {
+  state.t += dt;
+  for (const p of taps) handleTap(p); taps.length = 0;
+  if (scene === 'title' && !state.confirm && (pressed('Enter') || pressed('Space'))) act();
+  updateWorld(dt); updateCamera(dt);
+}
+
+// ---- HUD drawing ------------------------------------------------------------------------------------
+function drawCorner() {
+  const hb = homeBtn(); bigButton(hb, '#F7A440'); iconHouse(hb.x + hb.w / 2, hb.y + hb.h / 2, 64);
+  const mb = muteBtn(); bigButton(mb, '#7EC4F5'); iconSpeaker(mb.x + mb.w / 2, mb.y + mb.h / 2, 64, muted);
+}
+const recipeCream = () => state.recipe.key === 'choco' ? '#A86E4E' : state.recipe.key === 'strawberry' ? '#FFC4D6' : '#FFFDF7';
+function drawRecipeCard() {
+  const needs = state.recipe.needs, n = needs.length, s = 84, gap = 98, w = n * gap + 130, x0 = W / 2 - w / 2, y0 = 18;
+  rr(x0, y0 + 6, w, 124, 30); G.fillStyle = 'rgba(120,80,60,0.18)'; G.fill();
+  rr(x0, y0, w, 124, 30); fillStroke('#FFFDF5', 5, '#E8C070');
+  drawCake2D(x0 + 62, y0 + 66, 74, state.recipe.sponge, recipeCream());
+  needs.forEach((k, i) => {
+    const cx = x0 + 130 + gap / 2 + i * gap - 4, cy = y0 + 62, got = state.got.has(k);
+    const pop = state.cardPop[k] !== undefined ? state.cardPop[k] : 9, sc = pop < 0.5 ? 1 + S(pop / 0.5 * PI) * 0.35 : 1;
+    G.save(); G.translate(cx, cy); G.scale(sc, sc);
+    ell(0, 0, 44, 44, got ? '#E8F8E0' : '#FFF1E0', 0, 3, got ? '#7BC86C' : '#F0D6B0');
+    drawIcon(ICON.ing[k], 0, -2, s);
+    if (got) checkBadge(28, 28, 17);
+    G.restore();
+  });
+}
+function drawOrderCard(x, y) {
+  if (!state.order) return;
+  const O = state.order, w0 = 330;
+  G.save(); G.translate(x, y);
+  rr(-w0 / 2, 6, w0, 116, 34); G.fillStyle = 'rgba(120,80,60,0.18)'; G.fill();
+  rr(-w0 / 2, 0, w0, 116, 34); fillStroke('#FFFFFF', 5, '#F0B8C8');
+  let cx = -w0 / 2 + 62;
+  drawIcon(ICON.bear, cx, 58, 104); cx += 100;
+  heartPath(cx - 30, 30, 22); fillStroke('#FF6FA8', 3, '#FFFFFF');
+  drawCreamBowl(cx + 4, 64, 82, CREAMS[O.cream]);
+  if (state.cream.color === O.cream) checkBadge(cx + 34, 92, 15);
+  cx += 100;
+  ell(cx, 58, 44, 44, '#FFF1F5', 0, 3, '#F0C8D4'); drawIcon(ICON.top[O.top], cx, 56, 80);
+  if (state.deco.placed.includes(O.top)) checkBadge(cx + 30, 92, 15);
+  G.restore();
+}
+function drawPad() {
+  const P = padC(), v = state.pad;
+  ell(P.x, P.y + 6, P.r, P.r, 'rgba(90,60,40,0.18)');
+  ell(P.x, P.y, P.r, P.r, 'rgba(255,253,245,0.85)', 0, 6, '#E8C070');
+  for (const [dx, dy, code] of [[0, -1, 'ArrowUp'], [1, 0, 'ArrowRight'], [0, 1, 'ArrowDown'], [-1, 0, 'ArrowLeft']]) {
+    const on = (v && (dx ? Math.sign(v.x) === dx && Math.abs(v.x) > 0.35 : Math.sign(v.y) === dy && Math.abs(v.y) > 0.35)) || down.has(code);
+    const cx = P.x + dx * P.r * 0.62, cy = P.y + dy * P.r * 0.62, s = 46;
+    G.save(); G.translate(cx, cy); G.rotate(Math.atan2(dy, dx) + PI / 2);
+    poly([0, -s * 0.62, s * 0.62, s * 0.3, -s * 0.62, s * 0.3], on ? '#FF6FA8' : '#FF9EC4', 5, '#FFFFFF');
+    G.restore();
+  }
+  const kx = P.x + (v ? v.x * P.r * 0.45 : 0), ky = P.y + (v ? v.y * P.r * 0.45 : 0);
+  ell(kx, ky + 4, 42, 42, 'rgba(90,60,40,0.2)'); ell(kx, ky, 42, 42, '#FFD23F', 0, 5, '#FFFFFF');
+}
+function drawHandButton(glow, sub) {
+  const C = handC(), k = glow ? 1 + S(state.t * 7) * 0.06 : 1;
+  G.save(); G.translate(C.x, C.y); G.scale(k, k);
+  if (glow) ell(0, 0, C.r + 16, C.r + 16, 'rgba(255,230,120,0.55)');
+  roundButton(0, 0, C.r, glow ? '#4DB84A' : '#A9B9A6');
+  iconHand(0, 4, C.r * 1.05);
+  if (sub) { ell(-C.r * 0.68, -C.r * 0.68, 46, 46, '#FFFFFF', 0, 4, glow ? '#4DB84A' : '#A9B9A6'); sub(-C.r * 0.68, -C.r * 0.68); }
+  G.restore();
+}
+/** What the hand button will do at the station the chef is at: a small picture beside it. */
+function subIcon(st) {
+  if (st === 'pantry') return (x, y) => drawIcon(ICON.ing.flour, x, y, 72);
+  if (st === 'fridge') return (x, y) => drawIcon(ICON.ing.milk, x, y, 72);
+  if (st === 'counter') return (x, y) => drawCreamBowl(x, y + 4, 62, state.recipe.batter);
+  if (st === 'oven') return (x, y) => { rr(x - 28, y - 24, 56, 48, 10); fillStroke('#F2876A', 4); rr(x - 18, y - 12, 36, 22, 5); fillStroke('#3B2A2A', 3); };
+  if (st === 'table') return (x, y) => drawCake2D(x, y + 4, 60, state.recipe.sponge, '#FFFDF7');
+  return null;
+}
+function drawWhiskGuide() {
+  const C = toScreen(BOWL_C), B = state.batter, k = clamp(B.turns / tune.whiskTurns, 0, 1), r = 170;
+  G.save(); G.setLineDash([18, 16]); G.lineDashOffset = -state.t * 60; G.lineWidth = 10; G.strokeStyle = 'rgba(255,255,255,0.85)';
+  G.beginPath(); G.arc(C.x, C.y, r, 0, PI * 2); G.stroke(); G.restore();
+  G.beginPath(); G.arc(C.x, C.y, r, -PI / 2, -PI / 2 + k * PI * 2); G.lineWidth = 14; G.strokeStyle = '#FF6FA8'; G.lineCap = 'round'; G.stroke();
+  if (!(ptr.on && ptr.kind === 'whisk')) { // a finger circling, showing the way
+    const a = state.t * 2.5, fx = C.x + Math.cos(a) * r, fy = C.y + Math.sin(a) * r;
+    ell(fx, fy, 30, 30, 'rgba(255,255,255,0.9)', 0, 5, '#FF6FA8'); G.save(); G.translate(fx + 18, fy + 26); iconHand(0, 0, 54); G.restore();
+  }
+}
+function drawBakeRing() {
+  const C = handC(), k = clamp(state.oven.t / tune.bakeTime, 0, 1), col = mixHex(state.recipe.batter, state.recipe.sponge, k);
+  ell(C.x, C.y, C.r, C.r, 'rgba(255,253,245,0.9)', 0, 6, '#F2876A');
+  G.beginPath(); G.moveTo(C.x, C.y); G.arc(C.x, C.y, C.r - 14, -PI / 2, -PI / 2 + k * PI * 2); G.closePath(); G.fillStyle = '#FFB43C'; G.fill();
+  drawCake2D(C.x, C.y + 10, 110 * (0.6 + k * 0.4), col, col);
+}
+function drawCreamMeter() {
+  const w = 520, x = W / 2 - w / 2, y = H - 96, k = clamp(state.cream.cov / tune.creamDone, 0, 1), col = CREAMS[state.cream.color];
+  rr(x, y + 6, w, 56, 28); G.fillStyle = 'rgba(90,60,40,0.18)'; G.fill();
+  rr(x, y, w, 56, 28); fillStroke('#FFFDF5', 5, '#E8C070');
+  if (k > 0.02) { rr(x + 8, y + 8, (w - 16) * k, 40, 20); fillStroke(col === '#FFFDF7' ? '#FFF1C8' : col, 3, 'rgba(59,63,92,0.25)'); }
+  starPath(x + w + 40, y + 28, 36, 16, state.t); fillStroke(k >= 1 ? '#FFD23F' : '#FFF0B0', 4, '#E8A800');
+  drawCreamBowl(x - 56, y + 30, 70, col);
+}
+function drawTableHUD() {
+  const C = state.cream;
+  if (C.phase === 'pick') {
+    Object.keys(CREAMS).forEach((k, i) => {
+      const R = creamBtn(i); G.save(); if (state.order && state.order.cream === k) pulseAt(R, 1 + S(state.t * 5) * 0.03);
+      bigButton(R, '#FFF1E0'); drawCreamBowl(R.x + R.w / 2, R.y + R.h / 2 + 10, 170, CREAMS[k]); G.restore();
+    });
+  } else if (C.phase === 'spread') {
+    drawCreamMeter();
+    if (!(ptr.on && ptr.kind === 'cream') && C.cov < 0.08) { // a finger showing the rub
+      const cp = new V3(); cakeObj.getWorldPosition(cp); const s = toScreen(cp.add(new V3(0, CAKE_H, 0)));
+      G.save(); G.translate(s.x + S(state.t * 3) * 110, s.y + 10); iconHand(0, 0, 80); G.restore();
+    }
+  } else if (C.phase === 'done') {
+    TOPPINGS.forEach((k, i) => {
+      const R = topBtn(i), sel = state.deco.sel === k;
+      G.save(); if (sel) pulseAt(R, 1.08);
+      bigButton(R, sel ? '#FFD23F' : '#FFF6E8'); drawIcon(ICON.top[k], R.x + R.w / 2, R.y + R.h / 2, 92);
+      if (state.order && state.order.top === k) { heartPath(R.x + R.w - 14, R.y + 16, 20); fillStroke('#FF6FA8', 3, '#FFFFFF'); }
+      G.restore();
+    });
+    for (const s of [-1, 1]) { const R = rotBtn(s); bigButton(R, '#B48CF0'); iconTurn(R.x + R.w / 2, R.y + R.h / 2, 92, s); }
+    const D = doneC(), ready = state.deco.placed.length >= tune.minToppings, k = ready ? 1 + S(state.t * 6) * 0.06 : 1;
+    G.save(); G.translate(D.x, D.y); G.scale(k, k);
+    if (ready) ell(0, 0, D.r + 14, D.r + 14, 'rgba(255,230,120,0.55)');
+    roundButton(0, 0, D.r, ready ? '#4DB84A' : '#A9B9A6'); ell(0, 0, D.r * 0.55, D.r * 0.55, null, 0, 12, '#FFFFFF');
+    G.restore();
+  }
+}
+function drawBubble() {
+  const hp = new V3(); bear.userData.head.getWorldPosition(hp); const s = toScreen(hp);
+  const w = state.order ? 520 : 270, h = 200, x = clamp(s.x - w - 60, 20, W - w - 20), y = clamp(s.y - h - 20, 140, H - h - 30);
+  rr(x, y + 8, w, h, 46); G.fillStyle = 'rgba(90,60,40,0.18)'; G.fill();
+  G.beginPath(); G.moveTo(x + w - 40, y + h * 0.55); G.lineTo(s.x - 40, s.y); G.lineTo(x + w - 40, y + h * 0.85); G.closePath(); fillStroke('#FFFFFF', 6, '#F0B8C8');
+  rr(x, y, w, h, 46); fillStroke('#FFFFFF', 6, '#F0B8C8');
+  G.beginPath(); G.moveTo(x + w - 46, y + h * 0.55 + 6); G.lineTo(x + w - 46, y + h * 0.85 - 6); G.lineTo(x + w + 8, y + h * 0.7); G.fillStyle = '#FFFFFF'; G.fill();
+  drawCake2D(x + 135, y + 112, 170, state.recipe.sponge, recipeCream(), true);
+  if (state.order) {
+    heartPath(x + 268, y + 70, 30); fillStroke('#FF6FA8', 4, '#FFFFFF');
+    drawCreamBowl(x + 345, y + 112, 120, CREAMS[state.order.cream]);
+    ell(x + 452, y + 100, 56, 56, '#FFF1F5', 0, 3, '#F0C8D4'); drawIcon(ICON.top[state.order.top], x + 452, y + 98, 100);
+  }
+}
+function drawStickerRow(sy) {
+  const bn = tune.boardSize, have = onBoard(), r = 26, gap = 62, sx0 = W / 2 - (bn - 1) * gap / 2;
+  rr(sx0 - 44, sy - 40, (bn - 1) * gap + 88, 80, 40); fillStroke('#FFF6E0', 5, '#E8C070');
+  for (let i = 0; i < bn; i++) {
+    const x = sx0 + i * gap;
+    G.beginPath(); G.arc(x, sy, r * 0.92, 0, PI * 2); G.setLineDash([6, 6]); fillStroke('rgba(255,255,255,0.8)', 3, 'rgba(59,63,92,0.3)'); G.setLineDash([]);
+    if (i < have - 1 || (i === have - 1 && !state.sticker)) drawSticker(x, sy, r, save.stickers - have + i);
+    else if (i === have - 1) {
+      const k = clamp(state.sticker.t / 0.9, 0, 1), e = ease(k), fx = W / 2 + (x - W / 2) * e, fy = H * 0.3 + (sy - H * 0.3) * e;
+      G.save(); G.translate(fx, fy); G.rotate((1 - e) * 5); G.scale(1 + (1 - e) * 1.5, 1 + (1 - e) * 1.5); drawSticker(0, 0, r, state.sticker.k); G.restore();
+    }
+  }
+}
+function drawResults() {
+  const R = state.results, k = easeOut(clamp(R.t / 0.5, 0, 1));
+  G.fillStyle = `rgba(255,240,225,${0.6 * k})`; G.fillRect(0, 0, W, H);
+  G.save(); G.globalAlpha = k;
+  const pw = 400, ph = 300, py = Math.max(40, H * 0.5 - 340);
+  G.save(); G.translate(W / 2, py + ph / 2 + 20); G.rotate(-0.04);
+  rr(-pw / 2 - 18, -ph / 2 - 18, pw + 36, ph + 84, 12); fillStroke('#FFFFFF', 5, '#E8D8C8');
+  G.drawImage(R.photo, -pw / 2, -ph / 2, pw, ph);
+  for (let i = 0; i < 3; i++) { const sx = -64 + i * 64, s = backOut(clamp((R.t - 0.6 - i * 0.25) / 0.4, 0, 1)); if (s > 0.01) { starPath(sx, ph / 2 + 34, 28 * s, 13 * s); fillStroke('#FFD23F', 4, '#E8A800'); } }
+  if (R.heart) { const s = backOut(clamp((R.t - 1.5) / 0.4, 0, 1)); if (s > 0.01) { heartPath(pw / 2 - 10, -ph / 2 + 6, 46 * s); fillStroke('#FF6FA8', 5, '#FFFFFF'); } }
+  G.restore();
+  drawStickerRow(Math.min(H - 250, py + ph + 140));
+  const a = resultBtn(0), b = resultBtn(1);
+  G.save(); pulseAt(a, 1 + S(state.t * 5) * 0.04); bigButton(a, '#4DB84A'); iconPlay(a.x + a.w / 2, a.y + a.h / 2, 90); G.restore();
+  bigButton(b, '#F7A440'); iconHouse(b.x + b.w / 2, b.y + b.h / 2, 84);
+  G.restore();
+}
+function drawPlayHUD() {
+  const m = state.mode;
+  const showCard = ((m === 'walk' || m === 'shelf') && !allGot()) || (m === 'mix' && state.batter.phase === 'add');
+  if (showCard) drawRecipeCard();
+  else if (state.order && (m === 'table' || (m === 'walk' && state.carry === 'cake'))) drawOrderCard(W / 2, 18);
+  if (m === 'intro') drawBubble();
+  if (m === 'walk') { drawPad(); drawHandButton(!!state.near, subIcon(state.near)); }
+  if (m === 'shelf') { const b = backBtn(); bigButton(b, '#B39DDB'); iconBack(b.x + b.w / 2, b.y + b.h / 2, 84); }
+  if (m === 'mix') { if (state.batter.phase === 'whisk') drawWhiskGuide(); else drawHandButton(!busy()); }
+  if (m === 'oven') { if (state.oven.step === 'bake') drawBakeRing(); else drawHandButton(!busy()); }
+  if (m === 'table') drawTableHUD();
+  if (m === 'party' && state.party.step === 'blow') drawHandButton(true, (x, y) => drawCake2D(x, y + 6, 60, state.recipe.sponge, CREAMS[state.cream.color || 'white'], true));
+  if (state.results) drawResults();
+  drawCorner();
+}
+function titleLetters(lines, cx, y0, size, t) {
+  const cols = ['#FF6FA8', '#B48CF0', '#5BB0F0', '#F7994A', '#4CB848', '#E8B800', '#F0566A'];
+  let ci = 0;
+  lines.forEach((ln, r) => {
+    G.font = `bold ${size}px ${FONT}`;
+    const chars = [...ln], widths = chars.map(c => G.measureText(c).width), total = widths.reduce((a, c) => a + c, 0);
+    let x = cx - total / 2; const y = y0 + r * (size + 18);
+    chars.forEach((c, i) => { if (c !== ' ') text(c, x + widths[i] / 2, y + S(t * 3 + ci * 0.6) * 5, size, cols[ci++ % cols.length], 'center', '#FFFFFF'); x += widths[i]; });
+  });
+}
+function drawConfirm() {
+  G.fillStyle = 'rgba(30,35,60,0.55)'; G.fillRect(0, 0, W, H);
+  rr(W / 2 - 330, H / 2 - 230, 660, 430, 40); fillStroke('#FFFDF5', 6);
+  const n = Math.min(save.stickers, 5);
+  for (let i = 0; i < n; i++) drawSticker(W / 2 - (n - 1) * 45 + i * 90, H / 2 - 120, 38, i);
+  if (!n) { const R = { x: W / 2 - 52, y: H / 2 - 172, w: 104, h: 104 }; bigButton(R, '#B39DDB'); iconStart(W / 2, H / 2 - 120, 64); }
+  const Y = confirmBtn(0), N = confirmBtn(1);
+  bigButton(Y, '#4DB84A'); iconCheck(Y.x + Y.w / 2, Y.y + Y.h / 2, 80);
+  bigButton(N, '#E8413B'); iconCross(N.x + N.w / 2, N.y + N.h / 2, 70);
+}
+function drawTitleHUD() {
+  const t = state.t;
+  rr(W / 2 - 340, 150, 680, 210, 50); G.fillStyle = 'rgba(255,253,245,0.85)'; G.fill(); G.lineWidth = 6; G.strokeStyle = '#FF9EC4'; G.stroke();
+  titleLetters(LANG === 'en' ? ['Cake Kitchen'] : ['케이크 만들기'], W / 2 + 70, 255, LANG === 'en' ? 84 : 86, t);
+  G.save(); G.translate(W / 2 - 240, 262); G.rotate(S(t * 2) * 0.08); drawCake2D(0, 0, 130, '#EDB45A', '#FFC4D6', true); G.restore();
+  const sb = startBtn(); G.save(); pulseAt(sb, 1 + S(t * 4) * 0.04); bigButton(sb, '#FF8FB8'); iconPlay(sb.x + sb.w / 2, sb.y + sb.h / 2, 100); G.restore();
+  if (save.stickers) { const n = Math.min(10, onBoard()); for (let i = 0; i < n; i++) drawSticker(W / 2 - (n - 1) * 26 + i * 52, sb.y - 40, 22, save.stickers - n + i); }
+  drawCorner();
+  const rb = resetBtn(); bigButton(rb, '#B39DDB'); iconStart(rb.x + rb.w / 2, rb.y + rb.h / 2, 64);
+  if (state.confirm) drawConfirm();
+}
+
+// ---- Figures: every model side by side with its name (?scene=figures) ----------------------------------
+const NAMES = {
+  ko: { chef: '요리사', bear: '곰돌이', flour: '밀가루', sugar: '설탕', cocoa: '코코아', noodles: '컵라면', potato: '감자', ketchup: '케첩', egg: '달걀', milk: '우유', butter: '버터', strawberry: '딸기', carrot: '당근', fish: '생선', broccoli: '브로콜리', t_strawberry: '딸기 토핑', t_blueberry: '블루베리', t_cherry: '체리', t_candle: '초', t_choco: '초콜릿', t_star: '별사탕', t_flower: '크림 꽃', t_sprinkle: '스프링클' },
+  en: { chef: 'Chef', bear: 'Bear', flour: 'Flour', sugar: 'Sugar', cocoa: 'Cocoa', noodles: 'Noodles', potato: 'Potato', ketchup: 'Ketchup', egg: 'Eggs', milk: 'Milk', butter: 'Butter', strawberry: 'Strawberries', carrot: 'Carrot', fish: 'Fish', broccoli: 'Broccoli', t_strawberry: 'Strawberry', t_blueberry: 'Blueberry', t_cherry: 'Cherry', t_candle: 'Candle', t_choco: 'Chocolate', t_star: 'Star candy', t_flower: 'Cream flower', t_sprinkle: 'Sprinkles' },
+};
+let figScene = null;
+const figList = [];
+function buildFigures() {
+  figScene = new THREE.Scene(); figScene.background = new THREE.Color(0xFFF6EC);
+  figScene.add(new THREE.HemisphereLight(0xFFFFFF, 0xE8D8C8, 1.3)); const l = new THREE.DirectionalLight(0xFFFFFF, 1.3); l.position.set(-3, 6, 6); figScene.add(l);
+  const r = makeRng(5);
+  const add = (key, obj, x, z, s) => { obj.position.set(x, 0, z); obj.scale.setScalar(s); figScene.add(obj); figList.push({ key, obj }); };
+  add('chef', makeChef(), -4.6, -0.6, 1.0); add('bear', makeBear(), -3.2, -0.6, 1.0);
+  Object.keys(INGR).forEach((k, i) => add(k, ingModel(k), -1.9 + (i % 7) * 1.05, -2.0 + Math.floor(i / 7) * 1.7, 1.6));
+  TOPPINGS.forEach((k, i) => add('t_' + k, topModel(k, r), -4.4 + i * 1.15, 1.6, 2.6));
+}
+
+// ---- Scenes -------------------------------------------------------------------------------------
+const scenes = {
+  title: { update: updateTitle, draw() { renderer.render(world, camera); drawTitleHUD(); } },
+  play: { update: updatePlay, draw() { renderer.render(world, camera); drawPlayHUD(); } },
+  figures: {
+    update(dt) { state.t += dt; },
+    draw() {
+      if (!figScene) buildFigures();
+      const asp = W / H, k = Math.pow(clamp(1.78 / asp, 1, 1.45), 0.9);
+      camera.position.set(-0.6, 4.2 * k, 8.4 * k); camera.lookAt(-0.6, 0.2, 0.2);
+      renderer.render(figScene, camera);
+      for (const f of figList) { const s = toScreen(f.obj.position.clone().add(new V3(0, 0, 0.45))); text(NAMES[LANG][f.key], s.x, s.y + 16, 20, OUT, 'center', '#FFFFFF'); }
+      [ICON.ing.flour, ICON.top.candle, ICON.bear].forEach((cv, i) => drawIcon(cv, 70 + i * 100, H - 70, 90));
+      drawCake2D(400, H - 70, 90, '#EDB45A', '#FFC4D6', true); drawCreamBowl(510, H - 66, 90, '#FFC4D6');
+      G.save(); G.translate(620, H - 70); iconHand(0, 0, 80); G.restore(); drawSticker(720, H - 70, 40, 1);
+    },
+  },
+};
+
+// ---- Loop: fixed step, frame time clamped ---------------------------------------------
+function step() {
+  if (pressed('KeyM')) { setMuted(!muted); hit.delete('KeyM'); }
+  scenes[scene].update(STEP); hit.clear();
+}
+let last, acc = 0, ALPHA = 1; // ALPHA: how far the frame is between the last two steps
+function tick() {
+  const now = clock.now();
+  acc += Math.min(now - last, 0.25); last = now; // a stall never fast-forwards the game
+  while (acc >= STEP) { step(); acc -= STEP; }
+  ALPHA = acc / STEP;
+  drawFrame();
+}
+function drawFrame() { G = ctx; ctx.clearRect(0, 0, W, H); scenes[scene].draw(); }
+function frame() { tick(); requestAnimationFrame(frame); }
+// A headless browser on a time budget runs timers but almost no animation frames: a timer
+// ticks when no frame has come for 100 ms on a visible page; a hidden tab stays paused.
+function timer() { if (document.visibilityState === 'visible' && clock.now() - last > 0.1) tick(); }
+
+// ---- What a check can read and drive (?manual=1 stops the loop; players never see it) ----
+window.game = {
+  get scene() { return scene; },
+  get state() { return state; },
+  press(code) { hit.add(code); },
+  hold(code, on) { on ? down.add(code) : down.delete(code); },
+  tap(x, y) { taps.push({ x, y }); },
+  get events() { return events; }, // the loop steps; a check empties it
+  step(n = 1, draw = true, alpha = 1) {
+    for (let i = 0; i < n; i++) step();
+    if (draw) { ALPHA = alpha; drawFrame(); }
+  },
+};
+
+// ---- Boot ---------------------------------------------------------------------------------------
+addEventListener('resize', fit);
+reset(); fit();
+buildKitchen(); makeIcons();
+freshRound(); resetKitchen();
+chef.rotation.y = 0;
+scene = params.get('scene') || 'title';
+if (scene === 'play') { startRound(); skipIntro(); }
+// ?at=shelf|mix|whisk|carry|oven|bake|table|cream|deco|party|results: jump into a step with everything before it done (for looking at it)
+const AT = params.get('at');
+if (scene === 'play' && AT) {
+  if (params.get('round')) { save.round = Number(params.get('round')); startRound(); skipIntro(); }
+  const doneBefore = () => { for (const k of state.recipe.needs) state.got.add(k); };
+  if (AT === 'shelf') { chef.position.set(-4.3, 0, -2.4); openShelf('pantry'); doors.pantry.cur = 1; }
+  else { doneBefore(); }
+  if (AT === 'mix') { chef.position.set(0.6, 0, -2.4); startMix(); }
+  if (AT === 'whisk') { chef.position.set(0.6, 0, -2.4); startMix(); for (const it of counterItems) { addToBowl(it); finishTweens(); } state.batter.turns = tune.whiskTurns * 0.4; }
+  const baked = () => { state.batter.phase = 'done'; panBatter.visible = true; panBatter.material = mat(state.recipe.batter); };
+  if (AT === 'carry') { baked(); state.carry = 'pan'; carryPan(); chef.position.set(2.0, 0, -1.2); }
+  if (AT === 'oven') { baked(); state.carry = 'pan'; carryPan(); startOven(); finishTweens(); doors.oven.cur = 1; }
+  if (AT === 'bake') { baked(); state.carry = 'pan'; carryPan(); startOven(); finishTweens(); panObj.position.set(3.2, 0.44, -3.62); panObj.scale.setScalar(1); doors.oven.target = 0; state.oven.step = 'bake'; state.oven.t = tune.bakeTime * 0.6; panSponge.visible = true; panBatter.visible = false; }
+  const toTable = () => { baked(); state.carry = 'cake'; state.oven.step = 'done'; startTable(); finishTweens(); };
+  const creamed = () => { chooseCream(params.get('cream') || 'pink'); finishCream(); finishTweens(); };
+  if (AT === 'table') toTable();
+  if (AT === 'cream') { toTable(); chooseCream(params.get('cream') || 'pink'); for (let i = 0; i < 60; i++) dab(i % 3 ? 'side' : 'top', (i * 0.137) % 1, i % 3 ? 0.2 + (i % 5) * 0.15 : 0.3 + (i % 4) * 0.12); state.cream.cov = coverage(); }
+  if (AT === 'deco' || AT === 'party' || AT === 'results') {
+    toTable(); creamed();
+    for (let i = 0; i < 9; i++) { const a = i / 9 * PI * 2, d = i % 2 ? 0.3 : 0.16; state.deco.sel = TOPPINGS[i % 7]; placeTopping(state.deco.sel, new V3(Math.cos(a) * d, CAKE_H + 0.012, Math.sin(a) * d), new V3(0, 1, 0)); }
+    for (let i = 0; i < 6; i++) { const a = i / 6 * PI * 2; placeTopping(i % 2 ? 'blueberry' : 'star', new V3(Math.cos(a) * (CAKE_R + 0.014), CAKE_H * 0.5, Math.sin(a) * (CAKE_R + 0.014)), new V3(Math.cos(a), 0, Math.sin(a))); }
+    for (const t of toppingGroup.children) { t.userData.pop = 1; t.scale.setScalar(1); }
+    state.deco.sel = 'strawberry';
+  }
+  if (AT === 'party') startParty();
+  if (AT === 'results') { startParty(); state.party.step = 'blow'; blowOut(); for (const p of parts.splice(0)) { world.remove(p.m); } showResults(); state.results.t = 3; state.sticker.t = 3; }
+}
+if (scene === 'title') speak(['title']);
+updateCamera(0, true);
+document.getElementById('loading').style.display = 'none';
+last = clock.now();
+if (params.get('manual') === '1') drawFrame();
+else { requestAnimationFrame(frame); setInterval(timer, 50); }
+</script>
+</body>
+</html>
